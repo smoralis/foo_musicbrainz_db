@@ -96,6 +96,7 @@ public:
         MESSAGE_HANDLER(WM_SETTINGCHANGE, OnThemeMessage)
         MESSAGE_HANDLER(WM_CONTEXTMENU, OnContextMenu)
         MESSAGE_HANDLER(WM_NCHITTEST, OnNcHitTest)
+        MESSAGE_HANDLER(WM_SETCURSOR, OnSetCursor)
     END_MSG_MAP()
 
 private:
@@ -116,6 +117,7 @@ private:
     LRESULT OnLButtonDown(UINT, WPARAM, LPARAM, BOOL&);
     LRESULT OnLButtonUp(UINT, WPARAM, LPARAM, BOOL&);
     LRESULT OnCaptureChanged(UINT, WPARAM, LPARAM, BOOL&);
+    LRESULT OnSetCursor(UINT, WPARAM, LPARAM, BOOL&);
     LRESULT OnLButtonDblClk(UINT, WPARAM, LPARAM, BOOL&);
     LRESULT OnNotify(UINT, WPARAM, LPARAM, BOOL&);
     LRESULT OnThemeMessage(UINT, WPARAM, LPARAM, BOOL&);
@@ -160,6 +162,17 @@ private:
     bool artists_dbl_click(POINT pt);     // opens the artist info window
     void artists_wheel(int steps);
     void artists_context_menu(POINT screen_pt);
+    // Artists table header: resize, reorder, sort, layout memory
+    int header_border_at(POINT pt) const;           // display position whose right border is at pt, or -1
+    int header_cell_at(POINT pt) const;             // display position of the cell at pt, or -1
+    bool header_mouse_down(POINT pt);
+    void header_mouse_move(POINT pt);
+    void header_mouse_up(POINT pt);
+    void header_cancel();
+    void reset_table_layout();
+    void load_table_layout();
+    void save_table_layout() const;
+    int table_dpi() const;
     void similar_context_menu(POINT screen_pt);
     void export_similar_list();
     void reload_artists();   // asks the background thread for a fresh list
@@ -263,7 +276,13 @@ private:
     RECT m_similar_sb_track = {}, m_similar_sb_thumb = {};
     int m_similar_sb_grab = 0;
     bool m_similar_sb_dragging = false;
-    int m_col_x[8] = {};                    // left edges of the 7 table columns + the right edge
+    int m_col_x[8] = {};                    // left edges of the 7 table columns (by position) + the right edge
+    int m_col_order[7] = { 0, 1, 2, 3, 4, 5, 6 }; // display position -> column id
+    int m_col_custom_w[7] = {};             // user width per column id in 96-dpi pixels, 0 = automatic
+    enum header_drag_t { hd_none, hd_pressed, hd_resize, hd_move };
+    header_drag_t m_hdr_drag = hd_none;
+    int m_hdr_col = -1;                     // column id being pressed / resized / moved
+    int m_hdr_press_x = 0, m_hdr_start_w = 0, m_hdr_drop = -1;
     int m_row_h = 0;
     bool m_batch_was_visible = false; // so the timer repaints once more when the bar hides
 	

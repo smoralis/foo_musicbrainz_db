@@ -151,6 +151,7 @@ LRESULT activity_window::OnThemeMessage(UINT, WPARAM, LPARAM, BOOL& handled) {
 
 LRESULT activity_window::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
     update_theme();
+    load_table_layout();
     create_search();
     create_info();
     if (!mbdb_prefs::embedded_browser_disabled())
@@ -268,6 +269,7 @@ LRESULT activity_window::OnMouseMove(UINT, WPARAM, LPARAM lp, BOOL&) {
         TrackMouseEvent(&tme);
         m_tracking = true;
     }
+    if (m_hdr_drag != hd_none) { header_mouse_move(pt); return 0; }
     if (m_similar_sb_dragging) {
         const int track_h = m_similar_sb_track.bottom - m_similar_sb_track.top;
         const int thumb_h = m_similar_sb_thumb.bottom - m_similar_sb_thumb.top;
@@ -286,6 +288,23 @@ LRESULT activity_window::OnMouseMove(UINT, WPARAM, LPARAM lp, BOOL&) {
     const int hot = hit_test(pt);
     if (hot != m_hot) { m_hot = hot; Invalidate(FALSE); }
     return 0;
+}
+
+// Resize cursor over a header border (and while dragging a column).
+LRESULT activity_window::OnSetCursor(UINT, WPARAM, LPARAM lp, BOOL& handled) {
+    handled = FALSE;
+    if (LOWORD(lp) != HTCLIENT || m_view != 1) return 0;
+    POINT pt;
+    GetCursorPos(&pt);
+    ScreenToClient(&pt);
+    LPCWSTR cursor = nullptr;
+    if (m_hdr_drag == hd_resize) cursor = IDC_SIZEWE;
+    else if (m_hdr_drag == hd_move) cursor = IDC_SIZEALL;
+    else if (m_hdr_drag == hd_none && PtInRect(&m_header_rc, pt) && header_border_at(pt) >= 0) cursor = IDC_SIZEWE;
+    if (!cursor) return 0;
+    SetCursor(LoadCursor(nullptr, cursor));
+    handled = TRUE;
+    return TRUE;
 }
 
 LRESULT activity_window::OnMouseLeave(UINT, WPARAM, LPARAM, BOOL&) {
@@ -323,6 +342,7 @@ LRESULT activity_window::OnLButtonDblClk(UINT, WPARAM, LPARAM lp, BOOL& handled)
 }
 
 LRESULT activity_window::OnLButtonUp(UINT, WPARAM, LPARAM lp, BOOL& handled) {
+    if (m_hdr_drag != hd_none) { header_mouse_up({ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) }); return 0; }
     if (m_similar_sb_dragging) { m_similar_sb_dragging = false; ReleaseCapture(); Invalidate(FALSE); return 0; }
     if (m_sb_dragging) { scrollbar_mouse_up(); return 0; }
     if (m_down < 0) { handled = FALSE; return 0; }

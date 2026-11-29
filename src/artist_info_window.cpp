@@ -13,6 +13,7 @@
 #include <vector>
 #include <utility>
 #include <cwctype>
+#include <initializer_list>
 #include <cstdlib>
 #include <cstring>
 
@@ -900,6 +901,144 @@ namespace {
         return link;
     }
 
+    // ---- Font fallback ---------------------------------------------------------------------
+    // The Rich Edit control draws a character its font lacks as an empty box when it has no font
+    // fallback of its own (seen under Wine: with Segoe UI as the UI font, Japanese names show as
+    // boxes, although the GDI text the panel draws itself is fine through font linking). So the
+    // characters the main font cannot show are found here, and each run of them is given a font
+    // that has the glyphs.
+
+    bool glyph_ignorable(wchar_t c) {
+        return c <= 0x20 || c == 0xA0 || (c >= 0x200B && c <= 0x200F) || c == 0xFE0F;
+    }
+
+    HFONT create_probe_font(const std::wstring& face) {
+        return ::CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face.c_str());
+    }
+
+    // Glyph indices of `text` in `face` (0xFFFF = no glyph). With `exact`, false if the face is not
+    // installed (the font mapper would silently use another one); without it, whatever font the
+    // name resolves to is measured (what the Rich Edit control itself would use, e.g. a font that
+    // Wine substitutes for "Segoe UI").
+    bool probe_glyphs(HDC dc, const std::wstring& face, const std::wstring& text, std::vector<WORD>& out, bool exact = true) {
+        HFONT font = create_probe_font(face);
+        if (!font) return false;
+        HGDIOBJ old = ::SelectObject(dc, font);
+        wchar_t actual[LF_FACESIZE] = {};
+        ::GetTextFaceW(dc, LF_FACESIZE, actual);
+        bool ok = !exact || ::_wcsicmp(actual, face.c_str()) == 0;
+        if (ok) {
+            out.assign(text.size(), 0);
+            ok = ::GetGlyphIndicesW(dc, text.c_str(), static_cast<int>(text.size()), out.data(),
+                GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR;
+        }
+        ::SelectObject(dc, old);
+        ::DeleteObject(font);
+        return ok;
+    }
+
+    bool face_covers(HDC dc, const std::wstring& face, const std::wstring& text) {
+        std::vector<WORD> glyphs;
+        if (!probe_glyphs(dc, face, text, glyphs)) return false;
+        for (size_t i = 0; i < text.size(); ++i)
+            if (!glyph_ignorable(text[i]) && glyphs[i] == 0xFFFF) return false;
+        return true;
+    }
+
+    int CALLBACK collect_face(const LOGFONTW* lf, const TEXTMETRICW*, DWORD, LPARAM param) {
+        auto* faces = reinterpret_cast<std::vector<std::wstring>*>(param);
+        if (lf->lfFaceName[0] && lf->lfFaceName[0] != L'@') {
+            const std::wstring name = lf->lfFaceName;
+            if (std::find(faces->begin(), faces->end(), name) == faces->end()) faces->push_back(name);
+        }
+        return 1;
+    }
+
+    const std::vector<std::wstring>& installed_faces() { // last resort, built once
+        static const std::vector<std::wstring> faces = [] {
+            std::vector<std::wstring> v;
+            if (HDC dc = ::GetDC(nullptr)) {
+                LOGFONTW lf{};
+                lf.lfCharSet = DEFAULT_CHARSET;
+                ::EnumFontFamiliesExW(dc, &lf, reinterpret_cast<FONTENUMPROCW>(collect_face), reinterpret_cast<LPARAM>(&v), 0);
+                ::ReleaseDC(nullptr, dc);
+            }
+            return v;
+        }();
+        return faces;
+    }
+
+    std::vector<std::wstring> g_working_fallbacks; // faces that already worked, tried first
+
+    std::wstring choose_fallback_face(HDC dc, const std::wstring& run, BYTE& charset) {
+        bool kana = false, hangul = false;
+        for (wchar_t c : run) {
+            if ((c >= 0x3040 && c <= 0x30FF) || (c >= 0x31F0 && c <= 0x31FF)) kana = true;
+            if ((c >= 0xAC00 && c <= 0xD7AF) || (c >= 0x1100 && c <= 0x11FF) || (c >= 0x3130 && c <= 0x318F)) hangul = true;
+        }
+        charset = kana ? SHIFTJIS_CHARSET : hangul ? HANGEUL_CHARSET : DEFAULT_CHARSET;
+
+        std::vector<std::wstring> candidates = g_working_fallbacks;
+        auto add = [&](std::initializer_list<const wchar_t*> list) { for (auto f : list) candidates.push_back(f); };
+        if (kana) add({ L"Yu Gothic UI", L"Yu Gothic", L"Meiryo UI", L"Meiryo", L"MS UI Gothic", L"MS Gothic", L"MS PGothic", L"Noto Sans CJK JP", L"Noto Sans JP" });
+        else if (hangul) add({ L"Malgun Gothic", L"Noto Sans CJK KR", L"Gulim", L"Batang" });
+        else add({ L"Microsoft YaHei UI", L"Microsoft YaHei", L"Microsoft JhengHei UI", L"Yu Gothic UI", L"Meiryo UI", L"SimSun", L"MingLiU", L"MS Gothic", L"Noto Sans CJK SC", L"Noto Sans CJK JP" });
+        add({ L"Arial Unicode MS", L"Segoe UI Symbol", L"Segoe UI Historic", L"Segoe UI Emoji", L"Lucida Sans Unicode", L"Noto Sans", L"DejaVu Sans", L"Code2000" });
+
+        for (const auto& face : candidates) {
+            if (face_covers(dc, face, run)) {
+                if (std::find(g_working_fallbacks.begin(), g_working_fallbacks.end(), face) == g_working_fallbacks.end())
+                    g_working_fallbacks.push_back(face);
+                return face;
+            }
+        }
+        for (const auto& face : installed_faces()) { // nothing from the lists: any installed face that covers it
+            if (face_covers(dc, face, run)) {
+                g_working_fallbacks.push_back(face);
+                return face;
+            }
+        }
+        return std::wstring();
+    }
+
+    // Gives every run of characters that the document's main font cannot show a font that can.
+    void apply_font_fallback(HWND edit, const rich_document& doc, const info_theme& t) {
+        if (doc.text.empty()) return;
+        HDC dc = ::CreateCompatibleDC(nullptr);
+        if (!dc) return;
+
+        std::vector<WORD> glyphs;
+        if (probe_glyphs(dc, t.font.face, doc.text, glyphs, false)) {
+            const std::wstring& text = doc.text;
+            const size_t n = text.size();
+            auto missing = [&](size_t k) { return glyphs[k] == 0xFFFF && !glyph_ignorable(text[k]); };
+            for (size_t i = 0; i < n;) {
+                if (!missing(i)) { ++i; continue; }
+                size_t j = i, last = i;
+                while (j < n) { // a run; a single space between two missing characters stays inside it
+                    if (missing(j)) { last = j; ++j; }
+                    else if (text[j] == L' ' && j + 1 < n && missing(j + 1)) ++j;
+                    else break;
+                }
+                const std::wstring run = text.substr(i, last + 1 - i);
+                BYTE charset = DEFAULT_CHARSET;
+                const std::wstring face = choose_fallback_face(dc, run, charset);
+                if (!face.empty()) {
+                    CHARFORMAT2W cf{};
+                    cf.cbSize = sizeof(cf);
+                    cf.dwMask = CFM_FACE | CFM_CHARSET;
+                    cf.bCharSet = charset;
+                    wcsncpy_s(cf.szFaceName, face.c_str(), _TRUNCATE);
+                    set_rich_selection(edit, static_cast<LONG>(i), static_cast<LONG>(last + 1));
+                    ::SendMessageW(edit, EM_SETCHARFORMAT, SCF_SELECTION, reinterpret_cast<LPARAM>(&cf));
+                }
+                i = last + 1;
+            }
+        }
+        ::DeleteDC(dc);
+    }
+
     void format_document(HWND edit, const rich_document& doc, const info_theme& t) {
         const LONG text_length = static_cast<LONG>(doc.text.length());
         const COLORREF link_colour = readable_link_colour(t.link, t.background);
@@ -979,6 +1118,8 @@ namespace {
             set_rich_selection(edit, r.start, r.end);
             ::SendMessageW(edit, EM_SETCHARFORMAT, SCF_SELECTION, reinterpret_cast<LPARAM>(&cf));
         }
+
+        apply_font_fallback(edit, doc, t);
 
         // Hyperlinks last. CFM_LINK is in the mask but CFE_LINK is not set, which
         // also clears any link attribute Wine's own URL detection may have put on the text.

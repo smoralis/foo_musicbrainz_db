@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -451,6 +452,14 @@ void activity_window::artists_context_menu(POINT screen_pt) {
     POINT client = screen_pt;
     if (screen_pt.x != -1 || screen_pt.y != -1) {
         ScreenToClient(&client);
+        if (PtInRect(&m_header_rc, client)) {
+            HMENU menu = CreatePopupMenu();
+            AppendMenuW(menu, MF_STRING, 1, L"Reset column order and widths");
+            const int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen_pt.x, screen_pt.y, 0, m_hWnd, nullptr);
+            DestroyMenu(menu);
+            if (cmd == 1) reset_table_layout();
+            return;
+        }
         // Right-click on an unselected row selects it first, like a list view.
         if (PtInRect(&m_list_rc, client) && m_row_h > 0) {
             const size_t pos = m_ascroll + static_cast<size_t>((client.y - m_list_rc.top) / m_row_h);
@@ -648,19 +657,7 @@ bool activity_window::artists_mouse_down(POINT pt) {
         }
         return true;
     }
-    if (PtInRect(&m_header_rc, pt)) {
-        for (int c = 0; c < 7; ++c) {
-            if (pt.x >= m_col_x[c] && pt.x < m_col_x[c + 1]) {
-                if (m_sort_col == c) m_sort_asc = !m_sort_asc;
-                else { m_sort_col = c; m_sort_asc = true; }
-                sort_artists();
-                m_focus = m_anchor = -1;
-                Invalidate(FALSE);
-                return true;
-            }
-        }
-        return true;
-    }
+    if (PtInRect(&m_header_rc, pt)) return header_mouse_down(pt);
     if (PtInRect(&m_list_rc, pt) && m_row_h > 0) {
         const bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
         const size_t pos = m_ascroll + static_cast<size_t>((pt.y - m_list_rc.top) / m_row_h);
@@ -689,6 +686,15 @@ bool activity_window::artists_mouse_down(POINT pt) {
 
 bool activity_window::artists_dbl_click(POINT pt) {
     if (m_view != 1) return false;
+    if (PtInRect(&m_header_rc, pt)) { // double-click on a column border: back to automatic width
+        const int border = header_border_at(pt);
+        if (border >= 0) {
+            m_col_custom_w[m_col_order[border]] = 0;
+            save_table_layout();
+            Invalidate(FALSE);
+        }
+        return true;
+    }
     if (PtInRect(&m_similar_rc, pt) && m_similar_row_height > 0 && pt.y >= m_similar_row_top) {
         const size_t index = m_similar_scroll + static_cast<size_t>((pt.y - m_similar_row_top) / m_similar_row_height);
         if (index < m_similar_rows.size() && index < m_similar_scroll + m_similar_visible_rows) {
@@ -891,33 +897,48 @@ void activity_window::paint_artists(HDC dc, const RECT& rc, int x, int right, in
     const bool need_sb = m_order.size() > fit_rows;
     const int cols_right = need_sb ? table_right - sb_width - sb_gap : table_right;
 
-    // Columns: Name | Type | Country | Area | Begin | End | MBID. The others take their natural
-    // width (or less when the table is narrow, never leaving Name under ~28%); Name gets the rest.
+    // Columns by id: 0 Name, 1 Type, 2 Country, 3 Area, 4 Begin, 5 End, 6 MBID; they are drawn in
+    // the order of m_col_order. A column the user resized keeps that width; the others take their
+    // natural width (less when the table is narrow). One automatic column -- Name, else the last
+    // automatic one -- gets the space that is left, never less than ~28% of the table.
     const int table_width = (std::max)(0, cols_right - x);
     const wchar_t* const col_names[7] = { L"Name", L"Type", L"Country", L"Area", L"Begin", L"End", L"MBID" };
     int natural[7] = {};
+    natural[0] = text_width(dc, L"Wolfgang Amadeus Mozart") + gap;
     natural[1] = (std::max)(text_width(dc, L"Orchestra"), text_width(dc, L"Type") + gap) + gap;
     natural[2] = text_width(dc, L"Country") + 2 * gap;
     natural[3] = text_width(dc, L"United Kingdom") + gap;
     natural[4] = (std::max)(text_width(dc, L"0000"), text_width(dc, L"Begin") + gap) + gap;
     natural[5] = (std::max)(text_width(dc, L"0000"), text_width(dc, L"End") + gap) + gap;
     natural[6] = text_width(dc, L"00000000-0000-0000-0000-000000000000") + gap;
-    int others = 0;
-    for (int c = 1; c < 7; ++c) others += natural[c];
-    const int name_min = table_width * 28 / 100;
+    const int min_custom = MulDiv(24, dpi, 96);
     int widths[7] = {};
-    if (others > table_width - name_min) {
-        const int room = (std::max)(0, table_width - name_min);
-        for (int c = 1; c < 7; ++c) widths[c] = others > 0 ? static_cast<int>(static_cast<long long>(natural[c]) * room / others) : 0;
-    } else {
-        for (int c = 1; c < 7; ++c) widths[c] = natural[c];
+    bool custom[7] = {};
+    for (int id = 0; id < 7; ++id) {
+        custom[id] = m_col_custom_w[id] > 0;
+        widths[id] = custom[id] ? (std::max)(min_custom, MulDiv(m_col_custom_w[id], dpi, 96)) : natural[id];
     }
-    int used = 0;
-    for (int c = 1; c < 7; ++c) used += widths[c];
-    widths[0] = (std::max)(1, table_width - used);
+    int flex = -1;
+    if (!custom[0]) flex = 0;
+    else for (int pos = 6; pos >= 0; --pos) if (!custom[m_col_order[pos]]) { flex = m_col_order[pos]; break; }
+    if (flex >= 0) {
+        int auto_total = 0, custom_total = 0;
+        for (int id = 0; id < 7; ++id) {
+            if (id == flex) continue;
+            (custom[id] ? custom_total : auto_total) += widths[id];
+        }
+        const int room = (std::max)(0, table_width - table_width * 28 / 100 - custom_total);
+        if (auto_total > room) {
+            for (int id = 0; id < 7; ++id)
+                if (id != flex && !custom[id])
+                    widths[id] = auto_total > 0 ? static_cast<int>(static_cast<long long>(widths[id]) * room / auto_total) : 0;
+        }
+        int others = 0;
+        for (int id = 0; id < 7; ++id) if (id != flex) others += widths[id];
+        widths[flex] = (std::max)(1, table_width - others);
+    }
     m_col_x[0] = x;
-    for (int c = 0; c < 7; ++c) m_col_x[c + 1] = m_col_x[c] + widths[c];
-    m_col_x[7] = cols_right;
+    for (int pos = 0; pos < 7; ++pos) m_col_x[pos + 1] = m_col_x[pos] + widths[m_col_order[pos]];
 
     // Header (click to sort)
     m_header_rc = { x, y, cols_right, y + line_h };
@@ -926,10 +947,29 @@ void activity_window::paint_artists(HDC dc, const RECT& rc, int x, int right, in
         FillRect(dc, &m_header_rc, hb);
         DeleteObject(hb);
         SelectObject(dc, m_bold ? m_bold : m_font);
-        for (int c = 0; c < 7; ++c) {
-            std::wstring label = col_names[c];
-            if (m_sort_col == c) label += m_sort_asc ? L" \u25B2" : L" \u25BC";
-            draw_text(dc, m_col_x[c] + gap / 2, y, m_col_x[c + 1], line_h, label, m_sort_col == c ? m_accent : m_fg);
+        HBRUSH divider = CreateSolidBrush(mix(m_fg, m_bg, 30));
+        for (int pos = 0; pos < 7; ++pos) {
+            const int id = m_col_order[pos];
+            std::wstring label = col_names[id];
+            if (m_sort_col == id) label += m_sort_asc ? L" \u25B2" : L" \u25BC";
+            const int cell_right = (std::min)(m_col_x[pos + 1], static_cast<int>(cols_right));
+            draw_text(dc, m_col_x[pos] + gap / 2, y, cell_right, line_h, label, m_sort_col == id ? m_accent : m_fg);
+            if (m_col_x[pos + 1] <= cols_right) { // thin divider on the border: it can be dragged
+                RECT line = { m_col_x[pos + 1] - 1, y + line_h / 5, m_col_x[pos + 1], y + line_h - line_h / 5 };
+                FillRect(dc, &line, divider);
+            }
+        }
+        DeleteObject(divider);
+        if (m_hdr_drag == hd_move && m_hdr_drop >= 0) { // where the dragged column will land
+            int from = -1;
+            for (int pos = 0; pos < 7; ++pos) if (m_col_order[pos] == m_hdr_col) from = pos;
+            if (from >= 0 && from != m_hdr_drop) {
+                const int edge = m_hdr_drop > from ? m_col_x[m_hdr_drop + 1] : m_col_x[m_hdr_drop];
+                RECT bar = { edge - 1, y, edge + 1, y + line_h };
+                HBRUSH ab = CreateSolidBrush(m_accent);
+                FillRect(dc, &bar, ab);
+                DeleteObject(ab);
+            }
         }
         SelectObject(dc, m_font);
     }
@@ -969,13 +1009,162 @@ void activity_window::paint_artists(HDC dc, const RECT& rc, int x, int right, in
         const std::string begin_year = a.begin.substr(0, a.begin.find('-'));
         const std::string end_year = a.end.substr(0, a.end.find('-'));
         const std::string* cells[7] = { &a.name, &a.type, &a.country, &a.area, &begin_year, &end_year, &a.mbid };
-        for (int c = 0; c < 7; ++c)
-            draw_text(dc, m_col_x[c] + gap / 2, ry, m_col_x[c + 1], line_h, widen(*cells[c]), c == 0 || selected ? m_fg : m_dim);
+        for (int pos = 0; pos < 7; ++pos) {
+            const int id = m_col_order[pos];
+            const int cell_right = (std::min)(m_col_x[pos + 1], static_cast<int>(cols_right));
+            draw_text(dc, m_col_x[pos] + gap / 2, ry, cell_right, line_h, widen(*cells[id]), id == 0 || selected ? m_fg : m_dim);
+        }
         if (focused && static_cast<long long>(pos) == m_focus) DrawFocusRect(dc, &row);
     }
     if (need_sb)
         draw_scrollbar(dc, table_right - sb_width, m_list_rc.top, m_list_rc.bottom, dpi, n, m_visible_rows, m_ascroll);
     paint_similar_artists(dc, m_similar_rc, line_h, gap, dpi);
+}
+
+// ------------------------------------------------------ table header ------
+
+int activity_window::table_dpi() const {
+    HDC dc = ::GetDC(m_hWnd);
+    const int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSY) : 96;
+    if (dc) ::ReleaseDC(m_hWnd, dc);
+    return dpi > 0 ? dpi : 96;
+}
+
+int activity_window::header_border_at(POINT pt) const {
+    const int grip = (std::max)(3, MulDiv(4, table_dpi(), 96));
+    for (int pos = 0; pos < 7; ++pos)
+        if (std::abs(pt.x - m_col_x[pos + 1]) <= grip) return pos;
+    return -1;
+}
+
+int activity_window::header_cell_at(POINT pt) const {
+    for (int pos = 0; pos < 7; ++pos)
+        if (pt.x >= m_col_x[pos] && pt.x < m_col_x[pos + 1]) return pos;
+    return -1;
+}
+
+// Press on a border: resize that column. Press on a header cell: a click sorts by the column,
+// a drag moves it (decided on release / after a few pixels of movement).
+bool activity_window::header_mouse_down(POINT pt) {
+    const int border = header_border_at(pt);
+    if (border >= 0) {
+        m_hdr_drag = hd_resize;
+        m_hdr_col = m_col_order[border];
+        m_hdr_press_x = pt.x;
+        m_hdr_start_w = m_col_x[border + 1] - m_col_x[border];
+        SetCapture();
+        return true;
+    }
+    const int pos = header_cell_at(pt);
+    if (pos >= 0) {
+        m_hdr_drag = hd_pressed;
+        m_hdr_col = m_col_order[pos];
+        m_hdr_press_x = pt.x;
+        m_hdr_drop = -1;
+        SetCapture();
+    }
+    return true;
+}
+
+void activity_window::header_mouse_move(POINT pt) {
+    const int dpi = table_dpi();
+    if (m_hdr_drag == hd_resize) {
+        const int px = (std::max)(MulDiv(24, dpi, 96), m_hdr_start_w + static_cast<int>(pt.x) - m_hdr_press_x);
+        m_col_custom_w[m_hdr_col] = (std::max)(1, MulDiv(px, 96, dpi));
+        Invalidate(FALSE);
+        return;
+    }
+    if (m_hdr_drag == hd_pressed && std::abs(pt.x - m_hdr_press_x) > MulDiv(5, dpi, 96))
+        m_hdr_drag = hd_move;
+    if (m_hdr_drag == hd_move) {
+        int pos = header_cell_at(pt);
+        if (pos < 0) pos = pt.x < m_col_x[0] ? 0 : 6;
+        if (pos != m_hdr_drop) { m_hdr_drop = pos; Invalidate(FALSE); }
+    }
+}
+
+void activity_window::header_mouse_up(POINT) {
+    const header_drag_t mode = m_hdr_drag;
+    const int col = m_hdr_col;
+    const int drop = m_hdr_drop;
+    m_hdr_drag = hd_none;
+    m_hdr_col = -1;
+    m_hdr_drop = -1;
+    ReleaseCapture();
+
+    if (mode == hd_resize) {
+        save_table_layout();
+    } else if (mode == hd_move) {
+        int from = -1;
+        for (int pos = 0; pos < 7; ++pos) if (m_col_order[pos] == col) from = pos;
+        if (from >= 0 && drop >= 0 && drop != from) {
+            if (from < drop) for (int p = from; p < drop; ++p) m_col_order[p] = m_col_order[p + 1];
+            else for (int p = from; p > drop; --p) m_col_order[p] = m_col_order[p - 1];
+            m_col_order[drop] = col;
+            save_table_layout();
+        }
+    } else if (mode == hd_pressed && col >= 0) { // a plain click: sort
+        if (m_sort_col == col) m_sort_asc = !m_sort_asc;
+        else { m_sort_col = col; m_sort_asc = true; }
+        sort_artists();
+        m_focus = m_anchor = -1;
+        save_table_layout();
+    }
+    Invalidate(FALSE);
+}
+
+void activity_window::reset_table_layout() {
+    for (int i = 0; i < 7; ++i) { m_col_order[i] = i; m_col_custom_w[i] = 0; }
+    save_table_layout();
+    Invalidate(FALSE);
+}
+
+// "order=0,1,2,3,4,5,6;widths=0,0,0,0,0,0,0;sort=0;asc=1"
+void activity_window::save_table_layout() const {
+    std::string text = "order=";
+    for (int i = 0; i < 7; ++i) text += (i ? "," : "") + std::to_string(m_col_order[i]);
+    text += ";widths=";
+    for (int i = 0; i < 7; ++i) text += (i ? "," : "") + std::to_string(m_col_custom_w[i]);
+    text += ";sort=" + std::to_string(m_sort_col) + ";asc=" + (m_sort_asc ? "1" : "0");
+    mbdb_prefs::set_artist_table_layout(text);
+}
+
+void activity_window::load_table_layout() {
+    const std::string text = mbdb_prefs::artist_table_layout();
+    if (text.empty()) return;
+    auto numbers = [](const std::string& v) {
+        std::vector<int> out;
+        for (size_t i = 0; i <= v.size();) {
+            size_t j = v.find(',', i);
+            if (j == std::string::npos) j = v.size();
+            try { out.push_back(std::stoi(v.substr(i, j - i))); } catch (...) { out.push_back(-1); }
+            i = j + 1;
+        }
+        return out;
+    };
+    for (size_t start = 0; start < text.size();) {
+        size_t semi = text.find(';', start);
+        if (semi == std::string::npos) semi = text.size();
+        const std::string item = text.substr(start, semi - start);
+        start = semi + 1;
+        const size_t eq = item.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = item.substr(0, eq), value = item.substr(eq + 1);
+        const std::vector<int> n = numbers(value);
+        if (key == "order" && n.size() == 7) {
+            bool seen[7] = {}, ok = true;
+            for (int v : n) { if (v < 0 || v > 6 || seen[v]) { ok = false; break; } seen[v] = true; }
+            if (ok) for (int i = 0; i < 7; ++i) m_col_order[i] = n[i];
+        } else if (key == "widths" && n.size() == 7) {
+            bool ok = true;
+            for (int v : n) if (v < 0 || v > 4000) ok = false;
+            if (ok) for (int i = 0; i < 7; ++i) m_col_custom_w[i] = n[i];
+        } else if (key == "sort" && n.size() == 1 && n[0] >= 0 && n[0] <= 6) {
+            m_sort_col = n[0];
+        } else if (key == "asc") {
+            m_sort_asc = value != "0";
+        }
+    }
 }
 
 // ---------------------------------------------------------- search box -----

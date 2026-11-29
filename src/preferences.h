@@ -42,6 +42,11 @@ bool embedded_browser_disabled();
 // Whether the Selected Artist tab shows its search box and artist list (toggled by a button on
 // that tab; remembered between sessions; on by default).
 bool show_artist_picker();
+
+// Layout of the Artists table, remembered between sessions: column order, user column widths
+// and the sort. A short text, "order=0,1,...;widths=0,...;sort=0;asc=1"; empty = defaults.
+std::string artist_table_layout();
+void set_artist_table_layout(const std::string& layout);
 void set_show_artist_picker(bool shown);
 
 }

@@ -37,6 +37,8 @@ const GUID guid_cfg_no_browser    = { 0x68b5d2e9, 0x40c1, 0x4f7a, { 0x83, 0x6e, 
 
 const GUID guid_cfg_show_picker   = { 0xa91c4e37, 0x52d8, 0x4b60, { 0x9f, 0x2a, 0x7e, 0x13, 0xc8, 0x40, 0xd5, 0x6b } };
 
+const GUID guid_cfg_table_layout  = { 0x5c9e21b7, 0x0d4a, 0x4f38, { 0xa2, 0x7b, 0x61, 0xe0, 0x93, 0xd8, 0x4c, 0x15 } };
+
 constexpr bool k_default_show_picker = true;
 constexpr bool k_default_no_browser = false;
 constexpr bool k_default_block_ads = false;
@@ -54,6 +56,7 @@ cfg_string g_cfg_artist(guid_cfg_artist_field, "");
 cfg_string g_cfg_title(guid_cfg_title_field, "");
 cfg_int    g_cfg_dynamic_delay(guid_cfg_dynamic_delay, 0);
 cfg_int    g_cfg_rate_limit(guid_cfg_rate_limit, k_default_rate_limit);
+cfg_string g_cfg_table_layout(guid_cfg_table_layout, "");
 cfg_string g_cfg_lb_algorithm(guid_cfg_lb_algorithm, "session_based_days_1800_session_300_contribution_3_threshold_10_limit_100_filter_True_skip_30");
 
 // cfg_string is a plain pfc::string8; guard it because lookups read it from
@@ -339,6 +342,16 @@ std::string artist_pattern() {
 std::string title_pattern() {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     return std::string(g_cfg_title.get_ptr());
+}
+
+std::string artist_table_layout() {
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    return std::string(g_cfg_table_layout.get_ptr());
+}
+
+void set_artist_table_layout(const std::string& layout) {
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    g_cfg_table_layout = layout.c_str();
 }
 
 std::string listenbrainz_similar_artists_algorithm() {
