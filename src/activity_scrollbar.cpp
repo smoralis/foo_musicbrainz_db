@@ -7,6 +7,23 @@
 
 using namespace actutil;
 
+// A thin rounded scrollbar thumb centred in `slot`.
+void activity_window::draw_thin_thumb(HDC dc, const RECT& slot, bool active, int dpi) const {
+    const int thin = (std::max)(3, MulDiv(6, dpi, 96));
+    const int cx = (slot.left + slot.right) / 2;
+    RECT r = { cx - thin / 2, slot.top + 1, cx - thin / 2 + thin, slot.bottom - 1 };
+    const COLORREF color = mix(m_fg, m_bg, active ? 60 : 42);
+    HBRUSH brush = CreateSolidBrush(color);
+    HPEN pen = CreatePen(PS_SOLID, 1, color);
+    HGDIOBJ old_brush = SelectObject(dc, brush);
+    HGDIOBJ old_pen = SelectObject(dc, pen);
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, thin, thin);
+    SelectObject(dc, old_pen);
+    SelectObject(dc, old_brush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+}
+
 size_t activity_window::scroll_max() const {
     return m_view == 1 ? m_amax_scroll : m_view == 3 ? m_pmax_scroll : m_max_scroll;
 }
@@ -23,9 +40,10 @@ void activity_window::set_scroll(long long offset) {
 // Draws the track and thumb in [left, left + width) x [top, bottom) and remembers
 // their rectangles for hit-testing. `offset` is the index of the first visible row.
 void activity_window::draw_scrollbar(HDC dc, int left, int top, int bottom, int dpi,
-                                     size_t total, size_t visible, size_t offset) {
+                                     size_t total, size_t visible, size_t offset, const RECT* hover_area) {
     m_sb_track = RECT();
     m_sb_thumb = RECT();
+    m_sb_hover_rc = hover_area ? *hover_area : RECT();
     if (total <= visible || visible == 0 || bottom <= top) return;
 
     const int width = MulDiv(12, dpi, 96);
@@ -43,16 +61,10 @@ void activity_window::draw_scrollbar(HDC dc, int left, int top, int bottom, int 
     m_sb_total = total;
     m_sb_visible = visible;
 
-    HBRUSH track = CreateSolidBrush(mix(m_fg, m_bg, 7));
-    FillRect(dc, &m_sb_track, track);
-    DeleteObject(track);
-
-    const int inset = (std::max)(1, MulDiv(2, dpi, 96));
-    RECT thumb = { m_sb_thumb.left + inset, m_sb_thumb.top + 1, m_sb_thumb.right - inset, m_sb_thumb.bottom - 1 };
-    const bool active = m_sb_dragging || m_sb_hot;
-    HBRUSH fill = CreateSolidBrush(mix(m_fg, m_bg, active ? 55 : 35));
-    FillRect(dc, &thumb, fill);
-    DeleteObject(fill);
+    // A thin rounded thumb, no track, and only while the pointer is over the list (or the thumb
+    // is being dragged). The full-width slot still takes mouse clicks.
+    if (!m_sb_dragging && !m_sb_over) return;
+    draw_thin_thumb(dc, m_sb_thumb, m_sb_dragging || m_sb_hot, dpi);
 }
 
 bool activity_window::scrollbar_mouse_down(POINT pt) {

@@ -135,10 +135,14 @@ private:
     void paint_tabs(HDC dc, int x, int right, int& y, int line_h, int gap, int dpi, long long db_artists);
     void paint_artists(HDC dc, const RECT& rc, int x, int right, int& y, int line_h, int gap, int pad, int dpi);
     void draw_button(HDC dc, int index, const std::wstring& label);
+    void draw_thin_thumb(HDC dc, const RECT& slot, bool active, int dpi) const;
+    void draw_flat_button(HDC dc, const RECT& r, const std::wstring& label, bool enabled, bool hot, bool down);
+    void paint_search_box(HDC dc, const RECT& frame, int dpi); // rounded frame, clear button, positions the edit
     bool tab_mouse_down(POINT pt);
     bool artists_mouse_down(POINT pt);
     // Scrollbar beside the events list / artists table (activity_scrollbar.cpp)
-    void draw_scrollbar(HDC dc, int left, int top, int bottom, int dpi, size_t total, size_t visible, size_t offset);
+    void draw_scrollbar(HDC dc, int left, int top, int bottom, int dpi, size_t total, size_t visible, size_t offset,
+                        const RECT* hover_area = nullptr); // the thumb only shows while the pointer is in hover_area
     bool scrollbar_mouse_down(POINT pt);
     void scrollbar_mouse_move(POINT pt);
     void scrollbar_mouse_up();
@@ -220,6 +224,11 @@ private:
     size_t m_sb_total = 0, m_sb_visible = 0;
     int m_sb_grab = 0;
     bool m_sb_dragging = false, m_sb_hot = false;
+    RECT m_sb_hover_rc = {};                // where the pointer must be for the scrollbar thumb to show
+    bool m_sb_over = false, m_similar_over = false;
+    int m_hot_tab = -1;                     // tab under the pointer
+    RECT m_search_clear = {};               // the (x) button of the search box; empty when not shown
+    bool m_clear_hot = false;
 
     // Now-playing tab
     CWindow m_info;                         // Rich Edit showing the playing artist

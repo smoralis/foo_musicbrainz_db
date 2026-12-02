@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include <utility>
+#include <cctype>
 #include <cwctype>
 #include <initializer_list>
 #include <cstdlib>
@@ -177,7 +178,8 @@ namespace {
         json_key,
         json_string,
         json_number,
-        json_literal
+        json_literal,
+        box // a group of lines drawn inside a rounded outline (see draw_group_boxes)
     };
 
     struct format_range {
@@ -303,6 +305,30 @@ namespace {
             text += L'\r';
         }
 
+        // A group of links: a bold title, then one line per link, all inside a box.
+        void group_title(const std::string& title) {
+            const LONG start = position();
+            append(title);
+            ranges.push_back({ start, position(), format_kind::label });
+            text += L'\r';
+        }
+
+        void link_line(const std::string& url) {
+            const LONG start = position();
+            append(url);
+            ranges.push_back({ start, position(), format_kind::hyperlink });
+            text += L'\r';
+        }
+
+        void text_line(const std::string& value) {
+            append(value);
+            text += L'\r';
+        }
+
+        void box(LONG start) {
+            ranges.push_back({ start, position(), format_kind::box });
+        }
+
         void merge(const rich_document& other) {
             const LONG offset = position();
 
@@ -319,6 +345,31 @@ namespace {
     };
 
 
+
+    // Puts the content of every section (the lines under a heading) in a box, like the groups of
+    // external links. Sections that already contain boxes of their own are left as they are.
+    void box_sections(rich_document& doc) {
+        std::vector<format_range> heads;
+        for (const auto& r : doc.ranges)
+            if (r.kind == format_kind::heading) heads.push_back(r);
+        std::sort(heads.begin(), heads.end(), [](const format_range& a, const format_range& b) { return a.start < b.start; });
+
+        std::vector<format_range> boxes;
+        for (size_t i = 0; i < heads.size(); ++i) {
+            const LONG content_start = heads[i].end + 1; // the heading's own line break
+            LONG content_end = i + 1 < heads.size() ? heads[i + 1].start : doc.position();
+            // the blank line that separates sections stays outside the box
+            if (content_end - 2 >= content_start && doc.text[content_end - 1] == L'\r' && doc.text[content_end - 2] == L'\r')
+                --content_end;
+            if (content_end <= content_start) continue;
+
+            bool has_own_boxes = false;
+            for (const auto& r : doc.ranges)
+                if (r.kind == format_kind::box && r.start >= content_start && r.end <= content_end) has_own_boxes = true;
+            if (!has_own_boxes) boxes.push_back({ content_start, content_end, format_kind::box });
+        }
+        doc.ranges.insert(doc.ranges.end(), boxes.begin(), boxes.end());
+    }
 
     // ------------------------------------------------------------- JSON syntax -
 
@@ -583,6 +634,15 @@ namespace {
             if (relations != j.end() && relations->is_array()) {
                 rich_document links_doc;
 
+                // Links grouped by type (sorted by name), each group in its own box.
+                struct link_item { std::string url; bool web; };
+                auto lower = [](std::string v) {
+                    for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                    return v;
+                };
+                std::map<std::string, std::vector<link_item>> groups;
+                std::map<std::string, std::string> titles;
+
                 for (const auto& relation : *relations) {
                     if (!relation.is_object()) continue;
 
@@ -600,13 +660,30 @@ namespace {
 
                     if (type.empty()) type = "Link";
 
-                    if (url.compare(0, 7, "http://") == 0 ||
-                        url.compare(0, 8, "https://") == 0) {
-                        links_doc.link(type, url);
+                    const std::string key = lower(type);
+                    auto& items = groups[key];
+                    bool duplicate = false;
+                    for (const auto& item : items) if (item.url == url) duplicate = true;
+                    if (duplicate) continue;
+
+                    if (!titles.count(key)) {
+                        std::string title = type;
+                        if (!title.empty() && title[0] >= 'a' && title[0] <= 'z')
+                            title[0] = static_cast<char>(title[0] - 'a' + 'A');
+                        titles[key] = title;
                     }
-                    else {
-                        links_doc.line(type.c_str(), url);
+                    items.push_back({ url, url.compare(0, 7, "http://") == 0 || url.compare(0, 8, "https://") == 0 });
+                }
+
+                for (const auto& group : groups) {
+                    const LONG box_start = links_doc.position();
+                    links_doc.group_title(titles[group.first]);
+                    for (const auto& item : group.second) {
+                        if (item.web) links_doc.link_line(item.url);
+                        else links_doc.text_line(item.url);
                     }
+                    links_doc.box(box_start);
+                    links_doc.text += L'\r'; // a small gap before the next box
                 }
 
                 if (!links_doc.text.empty()) {
@@ -633,6 +710,8 @@ namespace {
             out.section("INFORMATION");
             out.plain("No full MusicBrainz record is stored for this artist.\r\n");
         }
+
+        box_sections(out);
 
         // Raw JSON
         if (parsed) {
@@ -744,6 +823,121 @@ namespace {
 
     struct link_span { LONG start; LONG end; };
     std::map<HWND, std::vector<link_span>> g_wine_links; // UI thread only; per Rich Edit
+    std::map<HWND, std::vector<link_span>> g_boxes;      // groups drawn inside an outline
+    std::map<HWND, COLORREF> g_box_border;               // colour of that outline
+
+    // ---- Overlay scrollbar -----------------------------------------------------------------
+    // The native scrollbar of a Rich Edit is wide and always visible. These controls have none:
+    // a thin rounded thumb is drawn over the right edge while the pointer is over the control
+    // (or the thumb is dragged), and the control keeps a right margin for it. Scrolling itself
+    // (wheel, keys, EM_SETSCROLLPOS) is the control's own.
+    struct overlay_scroll {
+        bool over = false, dragging = false, drawn = false;
+        int grab = 0;
+        COLORREF fg = RGB(200, 200, 200), bg = RGB(30, 30, 30);
+    };
+    std::map<HWND, overlay_scroll> g_scroll;
+
+    COLORREF blend_colors(COLORREF fg, COLORREF bg, int pct) {
+        auto mix_channel = [pct](int f, int b) { return b + (f - b) * pct / 100; };
+        return RGB(mix_channel(GetRValue(fg), GetRValue(bg)), mix_channel(GetGValue(fg), GetGValue(bg)), mix_channel(GetBValue(fg), GetBValue(bg)));
+    }
+
+    int control_dpi(HWND wnd) {
+        HDC dc = ::GetDC(wnd);
+        const int dpi = dc ? ::GetDeviceCaps(dc, LOGPIXELSY) : 96;
+        if (dc) ::ReleaseDC(wnd, dc);
+        return dpi > 0 ? dpi : 96;
+    }
+
+    int scroll_zone_px(HWND wnd) { return MulDiv(10, control_dpi(wnd), 96); }
+
+    struct scroll_geometry {
+        bool valid = false;
+        int pos = 0, doc = 0, view = 0, line = 16; // pixels: scroll position, document height, visible height, a text line
+        RECT track{}, thumb{};
+    };
+
+    scroll_geometry compute_scroll(HWND wnd) {
+        scroll_geometry g;
+        RECT client{};
+        ::GetClientRect(wnd, &client);
+        g.view = client.bottom - client.top;
+        POINT p{};
+        ::SendMessageW(wnd, EM_GETSCROLLPOS, 0, reinterpret_cast<LPARAM>(&p));
+        g.pos = p.y;
+        GETTEXTLENGTHEX request{ GTL_NUMCHARS, 1200 };
+        const LONG length = static_cast<LONG>(::SendMessageW(wnd, EM_GETTEXTLENGTHEX, reinterpret_cast<WPARAM>(&request), 0));
+        if (length <= 0 || g.view <= 0) return g;
+
+        POINTL last{};
+        ::SendMessageW(wnd, EM_POSFROMCHAR, reinterpret_cast<WPARAM>(&last), length - 1);
+        HDC dc = ::GetDC(wnd);
+        TEXTMETRICW tm{};
+        int dpi = 96;
+        if (dc) {
+            dpi = ::GetDeviceCaps(dc, LOGPIXELSY);
+            HFONT font = reinterpret_cast<HFONT>(::SendMessageW(wnd, WM_GETFONT, 0, 0));
+            HGDIOBJ old_font = font ? ::SelectObject(dc, font) : nullptr;
+            ::GetTextMetricsW(dc, &tm);
+            if (old_font) ::SelectObject(dc, old_font);
+            ::ReleaseDC(wnd, dc);
+        }
+        g.line = (std::max)(8, static_cast<int>(tm.tmHeight));
+        g.doc = g.pos + last.y + tm.tmHeight;
+        if (g.doc <= g.view + 1) return g; // everything fits: no scrollbar
+
+        const int zone = MulDiv(10, dpi, 96);
+        g.track = { client.right - zone, client.top + 2, client.right, client.bottom - 2 };
+        const int track_h = g.track.bottom - g.track.top;
+        const int min_thumb = (std::min)(track_h, MulDiv(24, dpi, 96));
+        int thumb_h = static_cast<int>(static_cast<double>(track_h) * g.view / g.doc);
+        thumb_h = (std::min)(track_h, (std::max)(min_thumb, thumb_h));
+        const int range = g.doc - g.view;
+        const int travel = track_h - thumb_h;
+        const int top = g.track.top + (range > 0 ? static_cast<int>(static_cast<double>(travel) * (std::min)(g.pos, range) / range) : 0);
+        g.thumb = { g.track.left, top, g.track.right, top + thumb_h };
+        g.valid = true;
+        return g;
+    }
+
+    void set_scroll_position(HWND wnd, int y) {
+        POINT target = { 0, (std::max)(0, y) };
+        ::SendMessageW(wnd, EM_SETSCROLLPOS, 0, reinterpret_cast<LPARAM>(&target));
+    }
+
+    void invalidate_scroll_zone(HWND wnd) {
+        RECT client{};
+        ::GetClientRect(wnd, &client);
+        RECT zone = { client.right - scroll_zone_px(wnd), client.top, client.right, client.bottom };
+        ::InvalidateRect(wnd, &zone, FALSE);
+    }
+
+    void draw_scroll_overlay(HWND wnd) {
+        const auto it = g_scroll.find(wnd);
+        if (it == g_scroll.end()) return;
+        overlay_scroll& state = it->second;
+        state.drawn = false;
+        if (!state.over && !state.dragging) return;
+        const scroll_geometry g = compute_scroll(wnd);
+        if (!g.valid) return;
+        HDC dc = ::GetDC(wnd);
+        if (!dc) return;
+        const int thin = (std::max)(3, MulDiv(6, ::GetDeviceCaps(dc, LOGPIXELSY), 96));
+        const int cx = (g.thumb.left + g.thumb.right) / 2;
+        const COLORREF colour = blend_colors(state.fg, state.bg, state.dragging ? 60 : 42);
+        HBRUSH brush = ::CreateSolidBrush(colour);
+        HPEN pen = ::CreatePen(PS_SOLID, 1, colour);
+        HGDIOBJ old_brush = ::SelectObject(dc, brush);
+        HGDIOBJ old_pen = ::SelectObject(dc, pen);
+        ::RoundRect(dc, cx - thin / 2, g.thumb.top + 1, cx - thin / 2 + thin, g.thumb.bottom - 1, thin, thin);
+        ::SelectObject(dc, old_pen);
+        ::SelectObject(dc, old_brush);
+        ::DeleteObject(pen);
+        ::DeleteObject(brush);
+        ::ReleaseDC(wnd, dc);
+        state.drawn = true;
+    }
 
     bool wine_link_at(HWND edit, POINT pt, CHARRANGE& out) {
         const auto it = g_wine_links.find(edit);
@@ -846,12 +1040,73 @@ namespace {
         }
     }
 
+    // The Rich Edit control cannot draw a border around a few paragraphs in a chosen colour, so
+    // after it has painted, the outline of each group is drawn over it. The text of a group is
+    // indented (paragraph format) so the outline sits around it without touching the text.
+    void draw_group_boxes(HWND wnd) {
+        const auto it = g_boxes.find(wnd);
+        if (it == g_boxes.end() || it->second.empty()) return;
+        HDC dc = ::GetDC(wnd);
+        if (!dc) return;
+
+        RECT client{};
+        ::GetClientRect(wnd, &client);
+        const int pad = MulDiv(5, ::GetDeviceCaps(dc, LOGPIXELSY), 96);
+
+        TEXTMETRICW tm{};
+        HFONT font = reinterpret_cast<HFONT>(::SendMessageW(wnd, WM_GETFONT, 0, 0));
+        HGDIOBJ old_font = font ? ::SelectObject(dc, font) : nullptr;
+        ::GetTextMetricsW(dc, &tm);
+        if (old_font) ::SelectObject(dc, old_font);
+
+        const auto colour = g_box_border.find(wnd);
+        HPEN pen = ::CreatePen(PS_SOLID, 1, colour != g_box_border.end() ? colour->second : RGB(128, 128, 128));
+        HGDIOBJ old_pen = ::SelectObject(dc, pen);
+        HGDIOBJ old_brush = ::SelectObject(dc, ::GetStockObject(NULL_BRUSH));
+        ::IntersectClipRect(dc, client.left, client.top, client.right, client.bottom);
+
+        GETTEXTLENGTHEX length_request{ GTL_NUMCHARS, 1200 };
+        const LONG text_length = static_cast<LONG>(::SendMessageW(wnd, EM_GETTEXTLENGTHEX, reinterpret_cast<WPARAM>(&length_request), 0));
+
+        for (const auto& box : it->second) {
+            POINTL first{}, last{}, next{};
+            ::SendMessageW(wnd, EM_POSFROMCHAR, reinterpret_cast<WPARAM>(&first), box.start);
+            ::SendMessageW(wnd, EM_POSFROMCHAR, reinterpret_cast<WPARAM>(&last), box.end - 1);
+            const int top = first.y - pad / 2;
+            // The bottom is the top of the line after the box (lines follow each other, so that is
+            // exactly where the box's last line ends, whatever the fonts); without a next line the
+            // height of the control's font is the best guess.
+            int bottom = last.y + tm.tmHeight + pad / 2;
+            if (box.end < text_length) {
+                ::SendMessageW(wnd, EM_POSFROMCHAR, reinterpret_cast<WPARAM>(&next), box.end);
+                if (next.y > last.y) bottom = next.y + pad / 2;
+            }
+            const int left = first.x - pad;
+            const int right = client.right - scroll_zone_px(wnd) - pad;
+            if (bottom < client.top || top > client.bottom || right <= left) continue;
+            ::RoundRect(dc, left, top, right, bottom, pad * 2, pad * 2);
+        }
+
+        ::SelectObject(dc, old_brush);
+        ::SelectObject(dc, old_pen);
+        ::DeleteObject(pen);
+        ::ReleaseDC(wnd, dc);
+    }
+
     LRESULT CALLBACK wine_link_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
         switch (msg) {
         case WM_SETCURSOR: {
             POINT pt = {};
             ::GetCursorPos(&pt);
             ::ScreenToClient(wnd, &pt);
+            // Over the scrollbar strip, and while its thumb is dragged, the pointer is an arrow;
+            // the text control would show its text (I-beam) cursor there.
+            RECT client{};
+            ::GetClientRect(wnd, &client);
+            if (g_scroll[wnd].dragging || pt.x >= client.right - scroll_zone_px(wnd)) {
+                ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
+                return TRUE;
+            }
             CHARRANGE range{};
             if (wine_link_at(wnd, pt, range)) {
                 ::SetCursor(::LoadCursorW(nullptr, IDC_HAND));
@@ -859,7 +1114,80 @@ namespace {
             }
             break;
         }
+        case WM_MOUSEMOVE: {
+            overlay_scroll& state = g_scroll[wnd];
+            if (state.dragging) {
+                const scroll_geometry g = compute_scroll(wnd);
+                if (g.valid) {
+                    const int travel = (g.track.bottom - g.track.top) - (g.thumb.bottom - g.thumb.top);
+                    const int y = static_cast<short>(HIWORD(lp));
+                    if (travel > 0) {
+                        double fraction = static_cast<double>(y - state.grab - g.track.top) / travel;
+                        fraction = (std::max)(0.0, (std::min)(1.0, fraction));
+                        set_scroll_position(wnd, static_cast<int>(fraction * (g.doc - g.view)));
+                    }
+                }
+                invalidate_scroll_zone(wnd);
+                return 0;
+            }
+            if (!state.over) {
+                state.over = true;
+                TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, wnd, 0 };
+                ::TrackMouseEvent(&tme);
+                invalidate_scroll_zone(wnd);
+            }
+            break;
+        }
+        case WM_MOUSELEAVE: {
+            overlay_scroll& state = g_scroll[wnd];
+            if (state.over) { state.over = false; invalidate_scroll_zone(wnd); }
+            break;
+        }
+        case WM_CAPTURECHANGED: {
+            overlay_scroll& state = g_scroll[wnd];
+            if (state.dragging) { state.dragging = false; invalidate_scroll_zone(wnd); }
+            break;
+        }
+        case WM_MOUSEWHEEL: {
+            // Scrolled here, not left to the control: without a native scrollbar the control's own
+            // wheel handling is not something to rely on.
+            const scroll_geometry g = compute_scroll(wnd);
+            if (g.valid) {
+                UINT lines = 3;
+                ::SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+                if (lines == 0 || lines == WHEEL_PAGESCROLL) lines = 3;
+                const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+                set_scroll_position(wnd, g.pos - delta * static_cast<int>(lines) * g.line / WHEEL_DELTA);
+                invalidate_scroll_zone(wnd);
+                return 0;
+            }
+            break;
+        }
+        case WM_LBUTTONDOWN: {
+            const POINT pt = { static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)) };
+            const scroll_geometry g = compute_scroll(wnd);
+            if (g.valid && pt.x >= g.track.left) { // the scrollbar zone, not the text
+                overlay_scroll& state = g_scroll[wnd];
+                if (PtInRect(&g.thumb, pt)) {
+                    state.dragging = true;
+                    state.grab = pt.y - g.thumb.top;
+                    ::SetCapture(wnd);
+                } else {
+                    set_scroll_position(wnd, g.pos + (pt.y < g.thumb.top ? -1 : 1) * g.view * 9 / 10);
+                }
+                invalidate_scroll_zone(wnd);
+                return 0;
+            }
+            break;
+        }
         case WM_LBUTTONUP: {
+            overlay_scroll& drag_state = g_scroll[wnd];
+            if (drag_state.dragging) {
+                drag_state.dragging = false;
+                ::ReleaseCapture();
+                invalidate_scroll_zone(wnd);
+                return 0;
+            }
             const POINT pt = { static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)) };
             CHARRANGE range{};
             const LRESULT result = ::DefSubclassProc(wnd, msg, wp, lp);
@@ -873,8 +1201,19 @@ namespace {
         case WM_CONTEXTMENU:
             show_text_context_menu(wnd, lp);
             return 0;
+        case WM_PAINT: {
+            // Repaint the scrollbar zone along with the rest, so the previous thumb is erased.
+            if (g_scroll[wnd].drawn) invalidate_scroll_zone(wnd);
+            const LRESULT result = ::DefSubclassProc(wnd, msg, wp, lp);
+            draw_group_boxes(wnd);
+            draw_scroll_overlay(wnd);
+            return result;
+        }
         case WM_NCDESTROY:
             g_wine_links.erase(wnd);
+            g_boxes.erase(wnd);
+            g_box_border.erase(wnd);
+            g_scroll.erase(wnd);
             ::RemoveWindowSubclass(wnd, wine_link_proc, id);
             break;
         }
@@ -882,8 +1221,11 @@ namespace {
     }
 
     void install_wine_link_support(HWND edit) {
-        if (use_custom_links() && edit)
+        if (use_custom_links() && edit) {
             ::SetWindowSubclass(edit, wine_link_proc, 1, 0);
+            // Room on the right for the overlay scrollbar.
+            ::SendMessageW(edit, EM_SETMARGINS, EC_RIGHTMARGIN, MAKELONG(0, scroll_zone_px(edit)));
+        }
     }
 
     // Hyperlink colour that stays readable on `background`: when the wanted colour is too close
@@ -1043,6 +1385,7 @@ namespace {
         const LONG text_length = static_cast<LONG>(doc.text.length());
         const COLORREF link_colour = readable_link_colour(t.link, t.background);
         if (use_custom_links()) g_wine_links[edit].clear();
+        g_boxes[edit].clear();
         if (text_length <= 0) return;
 
         // Base format for the whole document first.
@@ -1062,6 +1405,31 @@ namespace {
         for (const auto& r : doc.ranges) {
             if (r.start < 0 || r.end <= r.start || r.end > text_length) {
                 continue;
+            }
+
+            if (r.kind == format_kind::box) { // paragraph indent now, outline when painting
+                PARAFORMAT2 pf{};
+                pf.cbSize = sizeof(pf);
+                pf.dwMask = PFM_STARTINDENT | PFM_RIGHTINDENT;
+                pf.dxStartIndent = 150; // twips: ~10 px at 96 dpi, scaled with the display
+                pf.dxRightIndent = 150;
+                set_rich_selection(edit, r.start, r.end);
+                ::SendMessageW(edit, EM_SETPARAFORMAT, 0, reinterpret_cast<LPARAM>(&pf));
+                g_boxes[edit].push_back({ r.start, r.end });
+                continue;
+            }
+
+            if (r.kind == format_kind::heading) {
+                // Heading lines start at the left edge of the boxes below them (the box text is
+                // indented 150 twips, the outline sits ~75 twips to its left) with room under them.
+                PARAFORMAT2 hpf{};
+                hpf.cbSize = sizeof(hpf);
+                hpf.dwMask = PFM_STARTINDENT | PFM_SPACEBEFORE | PFM_SPACEAFTER;
+                hpf.dxStartIndent = 75;
+                hpf.dySpaceBefore = 60; // twips, ~4 px: keeps a heading clear of the box above it
+                hpf.dySpaceAfter = 120; // twips, ~8 px at 96 dpi
+                set_rich_selection(edit, r.start, r.end);
+                ::SendMessageW(edit, EM_SETPARAFORMAT, 0, reinterpret_cast<LPARAM>(&hpf));
             }
 
             CHARFORMAT2W cf{};
@@ -1113,6 +1481,8 @@ namespace {
                 cf.dwMask = CFM_COLOR;
                 cf.crTextColor = t.json_literal;
                 break;
+            case format_kind::box: // handled above
+                break;
             }
 
             set_rich_selection(edit, r.start, r.end);
@@ -1120,6 +1490,15 @@ namespace {
         }
 
         apply_font_fallback(edit, doc, t);
+
+        g_scroll[edit].fg = t.text;
+        g_scroll[edit].bg = t.background;
+
+        // Outline colour: the text colour faded towards the background.
+        g_box_border[edit] = RGB(
+            GetRValue(t.background) + (GetRValue(t.text) - static_cast<int>(GetRValue(t.background))) * 30 / 100,
+            GetGValue(t.background) + (GetGValue(t.text) - static_cast<int>(GetGValue(t.background))) * 30 / 100,
+            GetBValue(t.background) + (GetBValue(t.text) - static_cast<int>(GetBValue(t.background))) * 30 / 100);
 
         // Hyperlinks last. CFM_LINK is in the mask but CFE_LINK is not set, which
         // also clears any link attribute Wine's own URL detection may have put on the text.
@@ -1756,7 +2135,7 @@ HWND mbdb_info_create_richedit(HWND parent) {
     if (!load_richedit()) return nullptr;
 
     HWND edit = ::CreateWindowExW(0, L"RICHEDIT50W", L"",
-        WS_CHILD | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL,
+        WS_CHILD | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, // no native scrollbar: see the overlay scrollbar
         0, 0, 0, 0, parent, nullptr,
         reinterpret_cast<HINSTANCE>(::GetWindowLongPtrW(parent, GWLP_HINSTANCE)), nullptr);
 

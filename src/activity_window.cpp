@@ -285,6 +285,15 @@ LRESULT activity_window::OnMouseMove(UINT, WPARAM, LPARAM lp, BOOL&) {
     if (m_sb_dragging) { scrollbar_mouse_move(pt); return 0; }
     const bool sb_hot = PtInRect(&m_sb_track, pt) != 0;
     if (sb_hot != m_sb_hot) { m_sb_hot = sb_hot; Invalidate(FALSE); }
+    const bool sb_over = PtInRect(&m_sb_hover_rc, pt) != 0; // scrollbar thumbs show only while over their list
+    if (sb_over != m_sb_over) { m_sb_over = sb_over; Invalidate(FALSE); }
+    const bool similar_over = m_view == 1 && PtInRect(&m_similar_rc, pt) != 0;
+    if (similar_over != m_similar_over) { m_similar_over = similar_over; Invalidate(FALSE); }
+    int hot_tab = -1;
+    for (int i = 0; i < 4; ++i) if (PtInRect(&m_tab[i], pt)) hot_tab = i;
+    if (hot_tab != m_hot_tab) { m_hot_tab = hot_tab; Invalidate(FALSE); }
+    const bool clear_hot = PtInRect(&m_search_clear, pt) != 0;
+    if (clear_hot != m_clear_hot) { m_clear_hot = clear_hot; Invalidate(FALSE); }
     const int hot = hit_test(pt);
     if (hot != m_hot) { m_hot = hot; Invalidate(FALSE); }
     return 0;
@@ -311,11 +320,22 @@ LRESULT activity_window::OnMouseLeave(UINT, WPARAM, LPARAM, BOOL&) {
     m_tracking = false;
     if (m_hot != -1) { m_hot = -1; Invalidate(FALSE); }
     if (m_sb_hot) { m_sb_hot = false; Invalidate(FALSE); }
+    if (m_sb_over || m_similar_over || m_hot_tab != -1 || m_clear_hot) {
+        m_sb_over = m_similar_over = m_clear_hot = false;
+        m_hot_tab = -1;
+        Invalidate(FALSE);
+    }
     return 0;
 }
 
 LRESULT activity_window::OnLButtonDown(UINT, WPARAM, LPARAM lp, BOOL& handled) {
     const POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+    if (PtInRect(&m_search_clear, pt)) { // the (x) of the search box: clear the text
+        m_search.SetWindowText(L"");
+        m_search.SetFocus();
+        Invalidate(FALSE);
+        return 0;
+    }
     if (tab_mouse_down(pt)) return 0;
     if (m_view == 1 && PtInRect(&m_similar_rc, pt) && !PtInRect(&m_btn[6], pt) && artists_mouse_down(pt)) return 0;
     if (scrollbar_mouse_down(pt)) return 0;
@@ -472,8 +492,10 @@ void activity_window::paint(HDC dc, const RECT& rc) {
     int y = pad;
     for (int i = 2; i < 10; ++i) m_btn[i] = RECT(); // only the artists / now playing tabs have these buttons
     m_sb_track = RECT(); // set again by draw_scrollbar() when the list is long enough to scroll
+    m_sb_hover_rc = RECT();
     m_sb_thumb = RECT();
     m_pick_rc = RECT(); // set again by paint_nowplaying() on the Selected Artist tab
+    m_search_clear = RECT(); // set again by paint_search_box()
 
     if (m_np_only) { // standalone "Now playing" panel: no title row, status line or tabs
         m_btn[0] = RECT();
@@ -497,21 +519,8 @@ void activity_window::paint(HDC dc, const RECT& rc) {
         const int w0 = text_width(dc, labels[0]) + 2 * padx;
         m_btn[1] = { right - w1, y, right, y + line_h };
         m_btn[0] = { m_btn[1].left - gap / 2 - w0, y, m_btn[1].left - gap / 2, y + line_h };
-        for (int i = 0; i < 2; ++i) {
-            const bool enabled = button_enabled(i);
-            const RECT& r = m_btn[i];
-            const int pct = !enabled ? 8 : (m_down == i && m_hot == i ? 32 : (m_hot == i ? 22 : 12));
-            HBRUSH fill = CreateSolidBrush(mix(m_fg, m_bg, pct));
-            FillRect(dc, &r, fill);
-            DeleteObject(fill);
-            HBRUSH border = CreateSolidBrush(mix(m_fg, m_bg, enabled ? 35 : 18));
-            FrameRect(dc, &r, border);
-            DeleteObject(border);
-            SetTextColor(dc, enabled ? m_fg : m_dim);
-            RECT t = r;
-            DrawTextW(dc, labels[i].c_str(), static_cast<int>(labels[i].size()), &t,
-                DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_CENTER);
-        }
+        for (int i = 0; i < 2; ++i)
+            draw_flat_button(dc, m_btn[i], labels[i], button_enabled(i), m_hot == i, m_down == i && m_hot == i);
     }
 
     // Title
@@ -699,6 +708,9 @@ void activity_window::paint(HDC dc, const RECT& rc) {
         }
     }
     if (need_sb && visible > 0)
-        draw_scrollbar(dc, right - sb_width, list_top, rc.bottom - pad, dpi, total_events, visible, m_scroll);
+    {
+        const RECT hover = { x, list_top, right, rc.bottom - pad };
+        draw_scrollbar(dc, right - sb_width, list_top, rc.bottom - pad, dpi, total_events, visible, m_scroll, &hover);
+    }
     SelectObject(dc, old_font);
 }

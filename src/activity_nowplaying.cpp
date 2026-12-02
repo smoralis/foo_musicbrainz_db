@@ -320,17 +320,7 @@ void activity_window::paint_nowplaying(HDC dc, const RECT& rc, int x, int right,
         const int block_h = (std::max)(col_h * 20 / 100, sh + list_gap + 3 * line_h);
 
         RECT frame = { x, y, left_right, y + sh };
-        if (frame.right > frame.left + MulDiv(40, dpi, 96)) {
-            HBRUSH fill = CreateSolidBrush(m_edit_bg);
-            FillRect(dc, &frame, fill);
-            DeleteObject(fill);
-            HBRUSH border = CreateSolidBrush(mix(m_fg, m_bg, 35));
-            FrameRect(dc, &frame, border);
-            DeleteObject(border);
-            const int inset = MulDiv(4, dpi, 96);
-            const RECT inner = { frame.left + inset, frame.top + inset / 2 + 1, frame.right - inset, frame.bottom - inset / 2 - 1 };
-            position_search(inner);
-        }
+        if (frame.right > frame.left + MulDiv(40, dpi, 96)) paint_search_box(dc, frame, dpi);
 
         const int list_top = y + sh + list_gap;
         const int list_bottom = (std::max)(list_top, top + block_h);
@@ -373,7 +363,8 @@ void activity_window::paint_nowplaying(HDC dc, const RECT& rc, int x, int right,
             draw_text(dc, x + pad / 2, ry, names_right, line_h, widen(a.name), m_fg);
         }
         if (need_sb)
-            draw_scrollbar(dc, left_right - sb_width, list_top, list_bottom, dpi, n, m_pvisible, m_pscroll);
+            { const RECT hover = { x, list_top, left_right, list_bottom };
+              draw_scrollbar(dc, left_right - sb_width, list_top, list_bottom, dpi, n, m_pvisible, m_pscroll, &hover); }
 
         y = list_bottom + row_gap;
     }

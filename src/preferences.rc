@@ -64,7 +64,7 @@ FONT 9, "Segoe UI", 0, 0, 0x0
 BEGIN
     CONTROL "", IDC_INFO_TEXT, "RICHEDIT50W",
             ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
-            WS_VSCROLL | WS_TABSTOP,
+            WS_TABSTOP, // no native scrollbar: a thin overlay one is drawn (see artist_info_window.cpp)
             6, 6, 288, 190
 
     PUSHBUTTON      "Show Raw JSON", IDC_RAW_JSON, 164, 202, 74, 14

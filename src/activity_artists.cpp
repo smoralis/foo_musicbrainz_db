@@ -382,14 +382,8 @@ void activity_window::paint_similar_artists(HDC dc, const RECT& pane, int line_h
         const int thumb_top = y + static_cast<int>(static_cast<double>(travel) * m_similar_scroll / m_similar_max_scroll);
         m_similar_sb_track = { track_left, y, right, pane.bottom - gap };
         m_similar_sb_thumb = { track_left, thumb_top, right, thumb_top + thumb_h };
-        HBRUSH track = CreateSolidBrush(mix(m_fg, m_bg, 7));
-        FillRect(dc, &m_similar_sb_track, track);
-        DeleteObject(track);
-        RECT thumb = m_similar_sb_thumb;
-        InflateRect(&thumb, -MulDiv(2, dpi, 96), -1);
-        HBRUSH fill = CreateSolidBrush(mix(m_fg, m_bg, m_similar_sb_dragging ? 55 : 35));
-        FillRect(dc, &thumb, fill);
-        DeleteObject(fill);
+        if (m_similar_over || m_similar_sb_dragging) // thin thumb, only while the pointer is over the pane
+            draw_thin_thumb(dc, m_similar_sb_thumb, m_similar_sb_dragging, dpi);
     }
 }
 // --------------------------------------------------------------- actions ---
@@ -792,18 +786,57 @@ LRESULT activity_window::OnFocusChange(UINT, WPARAM, LPARAM, BOOL& handled) {
 // ----------------------------------------------------------------- paint ---
 
 void activity_window::draw_button(HDC dc, int index, const std::wstring& label) {
-    const bool enabled = button_enabled(index);
-    const RECT& r = m_btn[index];
-    const int pct = !enabled ? 8 : (m_down == index && m_hot == index ? 32 : (m_hot == index ? 22 : 12));
-    HBRUSH fill = CreateSolidBrush(mix(m_fg, m_bg, pct));
-    FillRect(dc, &r, fill);
-    DeleteObject(fill);
-    HBRUSH border = CreateSolidBrush(mix(m_fg, m_bg, enabled ? 35 : 18));
-    FrameRect(dc, &r, border);
-    DeleteObject(border);
+    draw_flat_button(dc, m_btn[index], label, button_enabled(index), m_hot == index, m_down == index && m_hot == index);
+}
+
+// Flat button with rounded corners, tinted with the accent colour: a little stronger under the
+// pointer and stronger again while pressed. No border.
+void activity_window::draw_flat_button(HDC dc, const RECT& r, const std::wstring& label, bool enabled, bool hot, bool down) {
+    const int dpi = GetDeviceCaps(dc, LOGPIXELSY);
+    const COLORREF fill = enabled ? mix(m_accent, m_bg, down ? 44 : (hot ? 30 : 17)) : mix(m_fg, m_bg, 6);
+    HBRUSH brush = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID, 1, fill);
+    HGDIOBJ old_brush = SelectObject(dc, brush);
+    HGDIOBJ old_pen = SelectObject(dc, pen);
+    const int radius = (std::max)(2, MulDiv(6, dpi, 96));
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
+    SelectObject(dc, old_pen);
+    SelectObject(dc, old_brush);
+    DeleteObject(pen);
+    DeleteObject(brush);
     SetTextColor(dc, enabled ? m_fg : m_dim);
     RECT t = r;
     DrawTextW(dc, label.c_str(), static_cast<int>(label.size()), &t, DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_CENTER);
+}
+
+// The search box: rounded frame, the edit control inside it, and a clear (x) button on the
+// right while there is text.
+void activity_window::paint_search_box(HDC dc, const RECT& frame, int dpi) {
+    const int radius = (std::max)(2, MulDiv(7, dpi, 96));
+    HBRUSH brush = CreateSolidBrush(m_edit_bg);
+    HPEN pen = CreatePen(PS_SOLID, 1, mix(m_fg, m_bg, 35));
+    HGDIOBJ old_brush = SelectObject(dc, brush);
+    HGDIOBJ old_pen = SelectObject(dc, pen);
+    RoundRect(dc, frame.left, frame.top, frame.right, frame.bottom, radius * 2, radius * 2);
+    SelectObject(dc, old_pen);
+    SelectObject(dc, old_brush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+
+    const bool has_text = m_search.IsWindow() && m_search.GetWindowTextLength() > 0;
+    const int height = frame.bottom - frame.top;
+    const int inset = MulDiv(8, dpi, 96);
+    const int inset_v = MulDiv(2, dpi, 96) + 1;
+    const int clear_w = height; // the left end is reserved for the clear (x) so the text does not jump
+    m_search_clear = RECT();
+    if (has_text) {
+        m_search_clear = { frame.left + MulDiv(2, dpi, 96), frame.top, frame.left + clear_w, frame.bottom };
+        SetTextColor(dc, m_clear_hot ? m_fg : m_dim);
+        RECT t = m_search_clear;
+        DrawTextW(dc, L"\u00D7", 1, &t, DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_CENTER);
+    }
+    const RECT inner = { frame.left + clear_w, frame.top + inset_v, frame.right - inset, frame.bottom - inset_v };
+    position_search(inner);
 }
 
 void activity_window::paint_tabs(HDC dc, int x, int right, int& y, int line_h, int gap, int dpi, long long db_artists) {
@@ -812,24 +845,28 @@ void activity_window::paint_tabs(HDC dc, int x, int right, int& y, int line_h, i
         db_artists >= 0 ? L"Artists (" + format_count(static_cast<unsigned long long>(db_artists)) + L")" : std::wstring(L"Artists"),
         L"Selected Artist",
         L"Now playing" };
-    const int padx = MulDiv(12, dpi, 96);
+    const int padx = MulDiv(16, dpi, 96);
+    const int vpad = MulDiv(4, dpi, 96);
+    const int tab_h = line_h + 2 * vpad;
     int tx = x;
     for (int i = 0; i < 4; ++i) {
         const bool active = m_view == k_tab_views[i];
+        const bool hot = m_hot_tab == i;
         SelectObject(dc, active && m_bold ? m_bold : m_font);
         const int w = text_width(dc, labels[i]) + 2 * padx;
-        m_tab[i] = { tx, y, tx + w, y + line_h };
-        draw_text(dc, tx + padx, y, tx + w, line_h, labels[i], active ? m_accent : m_dim);
-        if (active) {
-            HBRUSH bar = CreateSolidBrush(m_accent);
-            RECT u = { tx, y + line_h - MulDiv(2, dpi, 96), tx + w, y + line_h };
+        m_tab[i] = { tx, y, tx + w, y + tab_h };
+        draw_text(dc, tx + padx, y + vpad, tx + w, line_h, labels[i], active ? m_accent : (hot ? m_fg : m_dim));
+        if (active || hot) { // accent underline on the active tab, a fainter one under the pointer
+            HBRUSH bar = CreateSolidBrush(active ? m_accent : mix(m_accent, m_bg, 45));
+            const int thick = MulDiv(active ? 3 : 2, dpi, 96);
+            RECT u = { tx + padx / 2, y + tab_h - thick, tx + w - padx / 2, y + tab_h };
             FillRect(dc, &u, bar);
             DeleteObject(bar);
         }
         tx += w + gap / 2;
     }
     SelectObject(dc, m_font);
-    y += line_h;
+    y += tab_h;
     HPEN pen = CreatePen(PS_SOLID, 1, mix(m_fg, m_bg, 25));
     HGDIOBJ old_pen = SelectObject(dc, pen);
     MoveToEx(dc, x, y, nullptr);
@@ -872,17 +909,7 @@ void activity_window::paint_artists(HDC dc, const RECT& rc, int x, int right, in
         const int sh = line_h + MulDiv(4, dpi, 96);
         draw_text(dc, x, y, x + lw, sh, label, m_dim);
         RECT frame = { x + lw, y, right, y + sh };
-        if (frame.right > frame.left + MulDiv(40, dpi, 96)) {
-            HBRUSH fill = CreateSolidBrush(m_edit_bg);
-            FillRect(dc, &frame, fill);
-            DeleteObject(fill);
-            HBRUSH border = CreateSolidBrush(mix(m_fg, m_bg, 35));
-            FrameRect(dc, &frame, border);
-            DeleteObject(border);
-            const int inset = MulDiv(4, dpi, 96);
-            RECT inner = { frame.left + inset, frame.top + inset / 2 + 1, frame.right - inset, frame.bottom - inset / 2 - 1 };
-            position_search(inner);
-        }
+        if (frame.right > frame.left + MulDiv(40, dpi, 96)) paint_search_box(dc, frame, dpi);
         y += sh + MulDiv(4, dpi, 96);
     }
 
@@ -1017,7 +1044,10 @@ void activity_window::paint_artists(HDC dc, const RECT& rc, int x, int right, in
         if (focused && static_cast<long long>(pos) == m_focus) DrawFocusRect(dc, &row);
     }
     if (need_sb)
-        draw_scrollbar(dc, table_right - sb_width, m_list_rc.top, m_list_rc.bottom, dpi, n, m_visible_rows, m_ascroll);
+    {
+        const RECT hover = { m_list_rc.left, m_list_rc.top, table_right, m_list_rc.bottom };
+        draw_scrollbar(dc, table_right - sb_width, m_list_rc.top, m_list_rc.bottom, dpi, n, m_visible_rows, m_ascroll, &hover);
+    }
     paint_similar_artists(dc, m_similar_rc, line_h, gap, dpi);
 }
 
@@ -1225,6 +1255,7 @@ LRESULT activity_window::OnCommand(UINT, WPARAM wp, LPARAM lp, BOOL& handled) {
         if (f != m_filter) {
             m_filter = f;
             m_query = mbdb_search::parse_query(f);
+            Invalidate(FALSE); // also shows or hides the clear (x) button
             m_ascroll = 0;
             sort_artists();
             Invalidate(FALSE);
