@@ -67,7 +67,7 @@ public:
             const LONG left = static_cast<LONG>(position.x), top = static_cast<LONG>(position.y);
             RECT rc = { left, top, left + static_cast<LONG>(position.cx), top + static_cast<LONG>(position.cy) };
             m_window.Create(parent, rc, nullptr,
-                WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, WS_EX_CONTROLPARENT);
+                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, WS_EX_CONTROLPARENT);
         }
         return m_window;
     }
