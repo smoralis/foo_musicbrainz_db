@@ -26,6 +26,12 @@ unsigned rate_limit_seconds();
 bool auto_load_artist_page();
 void set_auto_load_artist_page(bool enabled); // toggled from the Now playing tab
 
+// Which page the browser opens for the playing artist when auto-open is on:
+// 0 MusicBrainz, 1 Last.fm, 2 AllMusic, 3 Discogs, 4 official website. Chosen from the drop-down
+// in the Now playing tab; remembered between sessions.
+unsigned auto_page_source();
+void set_auto_page_source(unsigned source);
+
 // Whether the Now playing browser is forced to dark mode (colour scheme and automatic page
 // darkening) instead of following the panel's light/dark colours. Off by default; the page
 // darkening part is applied when the browser starts.

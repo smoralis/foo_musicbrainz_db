@@ -19,11 +19,18 @@ struct activity_reload_state {
 };
 
 // Result of a background lookup of the playing artist's stored record.
+// Web addresses of the playing artist taken from its MusicBrainz URL relations
+// (empty when the artist has none of that kind).
+struct np_links {
+    std::wstring lastfm, allmusic, discogs, official;
+};
+
 struct activity_np_fetch {
     std::mutex m;
     bool ready = false;
     bool ok = false;
     artist_record record;
+    np_links links;
     std::shared_ptr<const mbdb_info_content> content; // built on the background thread
 };
 
@@ -160,6 +167,8 @@ private:
     bool picker_shown() const; // Selected Artist tab with its search box + artist list visible
     bool np_view() const { return m_view == 2 || m_view == 3; } // views that show the artist text + browser
     void render_nowplaying();
+    void show_auto_open_menu(); // the drop-down that picks the page opened automatically
+    bool resolve_auto_page(unsigned source, std::wstring& url) const;
     void create_info();
     void position_info(const RECT& r);
 
@@ -238,11 +247,13 @@ private:
     std::string m_np_label, m_np_mbid;
     bool m_np_has_record = false, m_np_raw = false, m_np_dirty = true;
     artist_record m_np_record;
+    np_links m_np_links;                    // of m_np_record, for the auto-open drop-down
     std::shared_ptr<const mbdb_info_content> m_np_content; // ready-to-render sections for the record
     std::shared_ptr<activity_np_fetch> m_np_fetch;
     bool m_tracking = false;
     bool m_np_page_blank = false;           // the browser was blanked while looking up / not found
-    std::string m_np_page_mbid;             // artist whose MusicBrainz page was opened automatically
+    std::string m_np_page_mbid;             // artist whose page was opened automatically
+    unsigned m_np_page_source = 0;          // ...and which page (see mbdb_prefs::auto_page_source)
 	activity_webview m_webview;
 		
     // Artists tab

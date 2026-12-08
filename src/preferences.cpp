@@ -27,6 +27,7 @@ constexpr unsigned k_min_rate_limit = 1;      // seconds; never allow less
 constexpr unsigned k_default_rate_limit = 2;  // seconds
 constexpr unsigned k_max_rate_limit = 60;     // seconds
 
+const GUID guid_cfg_auto_page_source = { 0x4bf0485a, 0xc688, 0x4725, { 0xb2, 0x2e, 0x42, 0x32, 0xb1, 0x60, 0x47, 0x0c } };
 const GUID guid_cfg_auto_page     = { 0x3e7b1c52, 0x8d0a, 0x4f63, { 0xa1, 0x95, 0x6b, 0x2d, 0x0c, 0xe4, 0x7a, 0x18 } };
 
 const GUID guid_cfg_force_dark    = { 0x7a2f94d1, 0x13c8, 0x4e0b, { 0x8f, 0x5a, 0xc6, 0x31, 0xb9, 0x0d, 0x42, 0xe7 } };
@@ -48,6 +49,7 @@ constexpr bool k_default_debug_log = false; // debug logging is off unless the u
 
 cfg_bool   g_cfg_debug_log(guid_cfg_debug_log, k_default_debug_log);
 cfg_bool   g_cfg_auto_page(guid_cfg_auto_page, k_default_auto_page);
+cfg_int    g_cfg_auto_page_source(guid_cfg_auto_page_source, 0); // MusicBrainz
 cfg_bool   g_cfg_force_dark(guid_cfg_force_dark, k_default_force_dark);
 cfg_bool   g_cfg_block_ads(guid_cfg_block_ads, k_default_block_ads);
 cfg_bool   g_cfg_no_browser(guid_cfg_no_browser, k_default_no_browser);
@@ -312,6 +314,13 @@ bool debug_logging() { return g_cfg_debug_log.get_value(); }
 bool auto_load_artist_page() { return g_cfg_auto_page.get_value(); }
 
 void set_auto_load_artist_page(bool enabled) { g_cfg_auto_page = enabled; }
+
+unsigned auto_page_source() {
+    const t_int32 v = g_cfg_auto_page_source.get_value();
+    return (v < 0 || v > 4) ? 0u : static_cast<unsigned>(v); // also guards a hand-edited config
+}
+
+void set_auto_page_source(unsigned source) { g_cfg_auto_page_source = static_cast<t_int32>(source > 4 ? 0 : source); }
 
 bool force_dark_browser() { return g_cfg_force_dark.get_value(); }
 

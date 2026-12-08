@@ -8,10 +8,87 @@
 #include "bg_tasks.h"
 #include "preferences.h"
 #include <shellapi.h>
+#include <nlohmann/json.hpp>
 #include <memory>
 #include <algorithm>
 
 using namespace actutil;
+
+namespace {
+
+// Page names in the order of mbdb_prefs::auto_page_source().
+const wchar_t* const k_page_names[5] = { L"MusicBrainz", L"Last.fm", L"AllMusic", L"Discogs", L"Official website" };
+
+// Text of the drop-down button, e.g. "Auto-open: Discogs" followed by a down arrow.
+std::wstring auto_open_label(bool enabled, unsigned source) {
+    return std::wstring(L"Auto-open: ") + (enabled ? k_page_names[source > 4 ? 0 : source] : L"Off") + L" \u25BE";
+}
+
+bool is_web_address(const std::string& s) {
+    return s.rfind("http://", 0) == 0 || s.rfind("https://", 0) == 0;
+}
+
+// Percent-encodes UTF-8 text for use in a URL path or query value.
+std::wstring url_encode(const std::string& text) {
+    static const char* const hex = "0123456789ABCDEF";
+    std::wstring out;
+    for (unsigned char c : text) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            out += static_cast<wchar_t>(c);
+        } else {
+            out += L'%';
+            out += static_cast<wchar_t>(hex[c >> 4]);
+            out += static_cast<wchar_t>(hex[c & 15]);
+        }
+    }
+    return out;
+}
+
+// Reads the artist's Last.fm, AllMusic, Discogs and official-homepage addresses from the
+// "relations" of the stored MusicBrainz record. Relations that have ended are only used when
+// there is no current one. Runs on the background thread; never throws.
+np_links extract_links(const std::string& raw_json) {
+    np_links links;
+    try {
+        const auto doc = nlohmann::json::parse(raw_json);
+        const auto relations = doc.find("relations");
+        if (relations == doc.end() || !relations->is_array()) return links;
+
+        struct pick { std::string url; bool ended = true; };
+        pick lastfm, allmusic, discogs, official;
+
+        for (const auto& rel : *relations) {
+            if (!rel.is_object()) continue;
+            const auto type = rel.find("type");
+            const auto url = rel.find("url");
+            if (type == rel.end() || !type->is_string() || url == rel.end() || !url->is_object()) continue;
+            const auto resource = url->find("resource");
+            if (resource == url->end() || !resource->is_string()) continue;
+            const std::string address = resource->get<std::string>();
+            if (!is_web_address(address)) continue;
+            const auto ended_it = rel.find("ended");
+            const bool ended = ended_it != rel.end() && ended_it->is_boolean() && ended_it->get<bool>();
+
+            pick* target = nullptr;
+            const std::string kind = type->get<std::string>();
+            if (kind == "last.fm") target = &lastfm;
+            else if (kind == "allmusic") target = &allmusic;
+            else if (kind == "discogs") target = &discogs;
+            else if (kind == "official homepage") target = &official;
+            if (!target) continue;
+            if (target->url.empty() || (target->ended && !ended)) { target->url = address; target->ended = ended; }
+        }
+        links.lastfm = widen(lastfm.url);
+        links.allmusic = widen(allmusic.url);
+        links.discogs = widen(discogs.url);
+        links.official = widen(official.url);
+    } catch (const std::exception&) {
+    }
+    return links;
+}
+
+} // namespace
 
 // Used by the standalone "Now playing" panels (Default UI element / Columns UI panel).
 void activity_window::show_now_playing_only() {
@@ -62,8 +139,12 @@ void activity_window::start_np_fetch(const std::string& mbid) {
             content = mbdb_info_build(item, &record);
         }
 
+        np_links links;
+        if (ok) links = extract_links(record.raw_json); // for the auto-open drop-down
+
         std::lock_guard<std::mutex> lock(fetch->m);
         fetch->record = std::move(record);
+        fetch->links = std::move(links);
         fetch->content = std::move(content);
         fetch->ok = ok;
         fetch->ready = true;
@@ -80,6 +161,7 @@ void activity_window::reset_info_source() {
     m_np_mbid.clear();
     m_np_has_record = false;
     m_np_content.reset();
+    m_np_links = np_links();
     m_np_fetch.reset();
     m_np_page_mbid.clear();
     m_np_page_blank = false;
@@ -142,7 +224,7 @@ bool activity_window::poll_selected_artist() {
     m_np_mbid = mbid;
     m_np_label = mbid.empty() ? std::string("No artist is selected. Pick one from the list.") : name;
     m_np_state = mbid.empty() ? mbdb_activity::np_idle : mbdb_activity::np_found;
-    if (selection_changed) { m_np_has_record = false; m_np_content.reset(); }
+    if (selection_changed) { m_np_has_record = false; m_np_content.reset(); m_np_links = np_links(); }
     m_np_fetch.reset();
     if (!mbid.empty()) start_np_fetch(mbid);
     m_np_dirty = true;
@@ -170,7 +252,7 @@ bool activity_window::poll_nowplaying() {
         m_np_state = np.state;
         m_np_label = np.label;
         m_np_mbid = np.mbid;
-        if (state_changed) { m_np_has_record = false; m_np_content.reset(); }
+        if (state_changed) { m_np_has_record = false; m_np_content.reset(); m_np_links = np_links(); }
         m_np_fetch.reset();
 
         if (np.state == mbdb_activity::np_found && !np.mbid.empty())
@@ -187,10 +269,18 @@ bool activity_window::poll_nowplaying() {
         m_np_state == mbdb_activity::np_idle) {
         m_np_page_mbid.clear();
         m_np_page_blank = false;
-    } else if (m_np_state == mbdb_activity::np_found && !m_np_mbid.empty() && m_np_mbid != m_np_page_mbid) {
-        m_np_page_mbid = m_np_mbid;
-        m_np_page_blank = false;
-        m_webview.navigate(L"https://musicbrainz.org/artist/" + widen(m_np_mbid));
+    } else if (m_np_state == mbdb_activity::np_found && !m_np_mbid.empty() &&
+               (m_np_mbid != m_np_page_mbid || mbdb_prefs::auto_page_source() != m_np_page_source)) {
+        // Which page to open follows the drop-down. Pages other than MusicBrainz's own are found
+        // through the stored record, so wait for it (resolve_auto_page returns false meanwhile).
+        const unsigned source = mbdb_prefs::auto_page_source();
+        std::wstring url;
+        if (resolve_auto_page(source, url)) {
+            m_np_page_mbid = m_np_mbid;
+            m_np_page_source = source;
+            m_np_page_blank = false;
+            m_webview.navigate(url);
+        }
     } else if ((m_np_state == mbdb_activity::np_searching || m_np_state == mbdb_activity::np_not_found ||
                 m_np_state == mbdb_activity::np_stopped) && !m_np_page_blank) {
         // While the artist is being looked up, when none was found, or when playback has
@@ -204,6 +294,7 @@ bool activity_window::poll_nowplaying() {
         bool ready = false, ok = false;
         artist_record record;
         std::shared_ptr<const mbdb_info_content> content;
+        np_links links;
         {
             std::lock_guard<std::mutex> lock(m_np_fetch->m);
             if (m_np_fetch->ready) {
@@ -211,6 +302,7 @@ bool activity_window::poll_nowplaying() {
                 ok = m_np_fetch->ok;
                 record = std::move(m_np_fetch->record);
                 content = std::move(m_np_fetch->content);
+                links = std::move(m_np_fetch->links);
             }
         }
         if (ready) {
@@ -219,12 +311,78 @@ bool activity_window::poll_nowplaying() {
             if (m_np_has_record) {
                 m_np_record = std::move(record);
                 m_np_content = std::move(content);
+                m_np_links = std::move(links);
             }
             m_np_dirty = true;
             changed = true;
         }
     }
     return changed;
+}
+
+// The address the browser should open for the shown artist. false = not known yet (the record
+// is still loading), so try again on the next timer tick.
+bool activity_window::resolve_auto_page(unsigned source, std::wstring& url) const {
+    const std::wstring musicbrainz = L"https://musicbrainz.org/artist/" + widen(m_np_mbid);
+    url = musicbrainz;
+    if (source == 0) return true;
+
+    const bool have_record = m_np_has_record && m_np_record.mbid == m_np_mbid;
+    if (!have_record) return !m_np_fetch; // still loading: wait; no record will come: MusicBrainz's page
+    const std::string& name = m_np_record.name;
+
+    switch (source) {
+    case 1: // Last.fm: the artist's own link, else the address Last.fm builds from the name
+        url = !m_np_links.lastfm.empty() ? m_np_links.lastfm
+            : name.empty() ? musicbrainz : L"https://www.last.fm/music/" + url_encode(name);
+        break;
+    case 2: // AllMusic: the artist's link, else a search for the name
+        url = !m_np_links.allmusic.empty() ? m_np_links.allmusic
+            : name.empty() ? musicbrainz : L"https://www.allmusic.com/search/artists/" + url_encode(name);
+        break;
+    case 3: // Discogs: the artist's link, else a search for the name
+        url = !m_np_links.discogs.empty() ? m_np_links.discogs
+            : name.empty() ? musicbrainz : L"https://www.discogs.com/search/?type=artist&q=" + url_encode(name);
+        break;
+    case 4: // official website, or MusicBrainz's page (which lists the links) if none is known
+        if (!m_np_links.official.empty()) url = m_np_links.official;
+        break;
+    default:
+        break;
+    }
+    return true;
+}
+
+// The drop-down on the Now playing toolbar: pick the page that opens automatically, or Off.
+void activity_window::show_auto_open_menu() {
+    const bool enabled = mbdb_prefs::auto_load_artist_page();
+    const unsigned current = mbdb_prefs::auto_page_source();
+
+    HMENU menu = CreatePopupMenu();
+    for (unsigned i = 0; i < 5; ++i) {
+        UINT flags = MF_STRING;
+        if (enabled && i == current) flags |= MF_CHECKED;
+        AppendMenuW(menu, flags, 1 + i, k_page_names[i]);
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (!enabled ? MF_CHECKED : 0), 10, L"Off");
+
+    POINT pt = { m_btn[8].left, m_btn[8].bottom };
+    ClientToScreen(&pt); // opens just below the button
+    const int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, m_hWnd, nullptr);
+    DestroyMenu(menu);
+
+    if (cmd >= 1 && cmd <= 5) {
+        mbdb_prefs::set_auto_page_source(static_cast<unsigned>(cmd - 1));
+        mbdb_prefs::set_auto_load_artist_page(true);
+        m_np_page_mbid.clear(); // open the chosen page for the artist that is shown now
+    } else if (cmd == 10) {
+        mbdb_prefs::set_auto_load_artist_page(false);
+    } else {
+        return; // closed without choosing
+    }
+    m_np_dirty = true;
+    Invalidate(FALSE);
 }
 
 void activity_window::render_nowplaying() {
@@ -395,14 +553,15 @@ void activity_window::paint_nowplaying(HDC dc, const RECT& rc, int x, int right,
 
     // Toggle: open the playing artist's MusicBrainz page in the browser when the artist changes.
     // On the same row when it fits, otherwise on the row below.
-    const std::wstring auto_on = L"Auto-open MusicBrainz page: On", auto_off = L"Auto-open MusicBrainz page: Off";
-    const int tw = (std::max)(text_width(dc, auto_on), text_width(dc, auto_off)) + 2 * padx;
+    int tw = text_width(dc, auto_open_label(false, 0));
+    for (unsigned i = 0; i < 5; ++i) tw = (std::max)(tw, text_width(dc, auto_open_label(true, i)));
+    tw += 2 * padx; // as wide as the longest choice, so the button does not change size
     m_btn[8] = RECT();
     if (use_browser) {
         int tx = x + bw + MulDiv(6, dpi, 96);
         if (tx + tw > left_right) { y += line_h + row_gap; tx = x; }
         m_btn[8] = { tx, y, (std::min)(static_cast<int>(left_right), tx + tw), y + line_h };
-        draw_button(dc, 8, mbdb_prefs::auto_load_artist_page() ? auto_on : auto_off);
+        draw_button(dc, 8, auto_open_label(mbdb_prefs::auto_load_artist_page(), mbdb_prefs::auto_page_source()));
     }
 
     // Selected Artist tab: show or hide the search box and artist list above.

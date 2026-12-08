@@ -258,7 +258,7 @@ void activity_window::activate_button(int index) {
     else if (index == 6) download_similar_artists();
     else if (index == 7) download_similar_of_selected();
     else if (index == 9) { mbdb_prefs::set_show_artist_picker(!mbdb_prefs::show_artist_picker()); m_pick_reveal = true; }
-    else if (index == 8) { mbdb_prefs::set_auto_load_artist_page(!mbdb_prefs::auto_load_artist_page()); m_np_dirty = true; }
+    else if (index == 8) show_auto_open_menu();
     else if (index == 5) { m_np_raw = !m_np_raw; m_np_dirty = true; Invalidate(FALSE); }
 }
 

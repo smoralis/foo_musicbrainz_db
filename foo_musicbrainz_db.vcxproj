@@ -114,7 +114,7 @@
     <ClCompile Include="src\artist_table.cpp" />
     <ClCompile Include="src\bg_tasks.cpp" />
     <ClCompile Include="src\contextmenu.cpp" />
-	<ClCompile Include="src\activity_webview.cpp" />
+    <ClCompile Include="src\activity_webview.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="src\preferences.rc" />
@@ -126,7 +126,7 @@
     <ClInclude Include="src\wininet_http.h" />
     <ClInclude Include="src\artist_info_window.h" />
     <ClInclude Include="src\resource.h" />
-	<ClInclude Include="src\activity_webview.h" />
+    <ClInclude Include="src\activity_webview.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\columns_ui-sdk\columns_ui-sdk-public.vcxproj">
