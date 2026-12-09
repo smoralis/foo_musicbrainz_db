@@ -104,6 +104,7 @@ void activity_window::scrollbar_mouse_up() {
 LRESULT activity_window::OnCaptureChanged(UINT, WPARAM, LPARAM, BOOL& handled) {
     // Capture lost (another window took it, Alt+Tab, ...): never stay stuck in a drag.
     if (m_sb_dragging) { m_sb_dragging = false; Invalidate(FALSE); }
+    if (m_split_drag) { m_split_drag = false; Invalidate(FALSE); }
     if (m_hdr_drag != hd_none) { m_hdr_drag = hd_none; m_hdr_drop = -1; Invalidate(FALSE); }
     handled = FALSE;
     return 0;

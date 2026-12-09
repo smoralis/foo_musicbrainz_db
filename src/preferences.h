@@ -30,6 +30,11 @@ void set_auto_load_artist_page(bool enabled); // toggled from the Now playing ta
 // 0 MusicBrainz, 1 Last.fm, 2 AllMusic, 3 Discogs, 4 official website. Chosen from the drop-down
 // in the Now playing tab; remembered between sessions.
 unsigned auto_page_source();
+
+// Width of the information column in the Now playing view, in thousandths of the width shared
+// with the browser (300 = the former fixed 30 / 70 split). Set by dragging the splitter.
+unsigned now_playing_split();
+void set_now_playing_split(unsigned permille);
 void set_auto_page_source(unsigned source);
 
 // Whether the Now playing browser is forced to dark mode (colour scheme and automatic page

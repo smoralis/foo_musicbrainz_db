@@ -460,14 +460,36 @@ void activity_window::paint_nowplaying(HDC dc, const RECT& rc, int x, int right,
     // the right using the full height of the tab (it starts at the top, level with the status).
     const int top = y;
     const int available_width = (std::max)(0, right - x);
-    const int np_gap = MulDiv(8, dpi, 96);
+    const int np_gap = MulDiv(10, dpi, 96); // also the grab area of the splitter
     const bool use_browser = !mbdb_prefs::embedded_browser_disabled();
     if (use_browser && !m_webview.exists())
         m_webview.create(m_hWnd); // the option was switched off after the panel was created
     // Without the embedded browser the information text uses the whole width.
-    const int split = use_browser ? available_width * 30 / 100 : available_width;
+    // The width of the information column follows the splitter (30% until it is dragged).
+    int split = available_width;
+    if (use_browser) {
+        split = static_cast<int>(static_cast<long long>(available_width) * mbdb_prefs::now_playing_split() / 1000);
+        const int min_left = MulDiv(120, dpi, 96), min_right = MulDiv(160, dpi, 96);
+        if (available_width > min_left + min_right)
+            split = (std::max)(min_left, (std::min)(split, available_width - min_right));
+    }
     const int left_right = use_browser ? (std::max)(x, x + split - np_gap / 2) : right;
     const int right_left = use_browser ? (std::min)(right, x + split + np_gap / 2) : right;
+
+    // The splitter: a thin line in the gap, thicker and highlighted while hovered or dragged.
+    m_split_rc = RECT();
+    if (use_browser && right_left > left_right && rc.bottom - pad > top) {
+        m_split_rc = { left_right, top, right_left, rc.bottom - pad };
+        m_split_x0 = x;
+        m_split_w = available_width;
+        const bool active = m_split_hot || m_split_drag;
+        const int bar_w = (std::max)(1, MulDiv(active ? 3 : 1, dpi, 96));
+        const int mid = (left_right + right_left) / 2;
+        const RECT bar = { mid - bar_w / 2, top, mid - bar_w / 2 + bar_w, rc.bottom - pad };
+        HBRUSH bar_brush = CreateSolidBrush(active ? m_accent : mix(m_fg, m_bg, 25));
+        FillRect(dc, &bar, bar_brush);
+        DeleteObject(bar_brush);
+    }
 
     // Selected Artist tab: a search box and a compact list of artist names above the information,
     // together about 20% of the column height. The browser keeps the full height on the right.
@@ -621,4 +643,33 @@ if (use_browser && valid_webpage) {
 else {
     m_webview.show(false);
 }
+}
+
+// ------------------------------------------------------------ splitter -----
+
+bool activity_window::splitter_mouse_down(POINT pt) {
+    if (!PtInRect(&m_split_rc, pt)) return false;
+    m_split_drag = true;
+    m_split_grab = pt.x - (m_split_rc.left + m_split_rc.right) / 2; // keep the grabbed point under the cursor
+    SetCapture();
+    Invalidate(FALSE);
+    return true;
+}
+
+void activity_window::splitter_mouse_move(POINT pt) {
+    if (!m_split_drag || m_split_w <= 0) return;
+    const int centre = pt.x - m_split_grab;
+    long long permille = static_cast<long long>(centre - m_split_x0) * 1000 / m_split_w;
+    permille = (std::max)(100LL, (std::min)(permille, 800LL)); // the layout also keeps a minimum width per side
+    if (static_cast<unsigned>(permille) != mbdb_prefs::now_playing_split()) {
+        mbdb_prefs::set_now_playing_split(static_cast<unsigned>(permille));
+        Invalidate(FALSE);
+    }
+}
+
+void activity_window::splitter_mouse_up() {
+    if (!m_split_drag) return;
+    m_split_drag = false;
+    ReleaseCapture();
+    Invalidate(FALSE);
 }

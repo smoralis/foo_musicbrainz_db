@@ -270,6 +270,9 @@ LRESULT activity_window::OnMouseMove(UINT, WPARAM, LPARAM lp, BOOL&) {
         m_tracking = true;
     }
     if (m_hdr_drag != hd_none) { header_mouse_move(pt); return 0; }
+    if (m_split_drag) { splitter_mouse_move(pt); return 0; }
+    const bool split_hot = PtInRect(&m_split_rc, pt) != 0;
+    if (split_hot != m_split_hot) { m_split_hot = split_hot; Invalidate(FALSE); }
     if (m_similar_sb_dragging) {
         const int track_h = m_similar_sb_track.bottom - m_similar_sb_track.top;
         const int thumb_h = m_similar_sb_thumb.bottom - m_similar_sb_thumb.top;
@@ -302,10 +305,16 @@ LRESULT activity_window::OnMouseMove(UINT, WPARAM, LPARAM lp, BOOL&) {
 // Resize cursor over a header border (and while dragging a column).
 LRESULT activity_window::OnSetCursor(UINT, WPARAM, LPARAM lp, BOOL& handled) {
     handled = FALSE;
-    if (LOWORD(lp) != HTCLIENT || m_view != 1) return 0;
+    if (LOWORD(lp) != HTCLIENT) return 0;
     POINT pt;
     GetCursorPos(&pt);
     ScreenToClient(&pt);
+    if (m_split_drag || PtInRect(&m_split_rc, pt)) { // over the splitter between information and browser
+        SetCursor(LoadCursor(nullptr, IDC_SIZEWE));
+        handled = TRUE;
+        return TRUE;
+    }
+    if (m_view != 1) return 0;
     LPCWSTR cursor = nullptr;
     if (m_hdr_drag == hd_resize) cursor = IDC_SIZEWE;
     else if (m_hdr_drag == hd_move) cursor = IDC_SIZEALL;
@@ -320,6 +329,7 @@ LRESULT activity_window::OnMouseLeave(UINT, WPARAM, LPARAM, BOOL&) {
     m_tracking = false;
     if (m_hot != -1) { m_hot = -1; Invalidate(FALSE); }
     if (m_sb_hot) { m_sb_hot = false; Invalidate(FALSE); }
+    if (m_split_hot && !m_split_drag) { m_split_hot = false; Invalidate(FALSE); }
     if (m_sb_over || m_similar_over || m_hot_tab != -1 || m_clear_hot) {
         m_sb_over = m_similar_over = m_clear_hot = false;
         m_hot_tab = -1;
@@ -336,6 +346,7 @@ LRESULT activity_window::OnLButtonDown(UINT, WPARAM, LPARAM lp, BOOL& handled) {
         Invalidate(FALSE);
         return 0;
     }
+    if (splitter_mouse_down(pt)) return 0;
     if (tab_mouse_down(pt)) return 0;
     if (m_view == 1 && PtInRect(&m_similar_rc, pt) && !PtInRect(&m_btn[6], pt) && artists_mouse_down(pt)) return 0;
     if (scrollbar_mouse_down(pt)) return 0;
@@ -357,12 +368,18 @@ LRESULT activity_window::OnLButtonDown(UINT, WPARAM, LPARAM lp, BOOL& handled) {
 // had a double-click action, so quick repeated clicks on buttons and tabs still work.
 LRESULT activity_window::OnLButtonDblClk(UINT, WPARAM, LPARAM lp, BOOL& handled) {
     const POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+    if (PtInRect(&m_split_rc, pt)) { // double-click the splitter: back to the default 30 / 70 split
+        mbdb_prefs::set_now_playing_split(300);
+        Invalidate(FALSE);
+        return 0;
+    }
     if (!PtInRect(&m_sb_track, pt) && artists_dbl_click(pt)) return 0; // the scrollbar is not a row
     return OnLButtonDown(WM_LBUTTONDOWN, 0, lp, handled);
 }
 
 LRESULT activity_window::OnLButtonUp(UINT, WPARAM, LPARAM lp, BOOL& handled) {
     if (m_hdr_drag != hd_none) { header_mouse_up({ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) }); return 0; }
+    if (m_split_drag) { splitter_mouse_up(); return 0; }
     if (m_similar_sb_dragging) { m_similar_sb_dragging = false; ReleaseCapture(); Invalidate(FALSE); return 0; }
     if (m_sb_dragging) { scrollbar_mouse_up(); return 0; }
     if (m_down < 0) { handled = FALSE; return 0; }
@@ -492,6 +509,7 @@ void activity_window::paint(HDC dc, const RECT& rc) {
     int y = pad;
     for (int i = 2; i < 10; ++i) m_btn[i] = RECT(); // only the artists / now playing tabs have these buttons
     m_sb_track = RECT(); // set again by draw_scrollbar() when the list is long enough to scroll
+    m_split_rc = RECT(); // set again by the Now playing layout when the browser is shown
     m_sb_hover_rc = RECT();
     m_sb_thumb = RECT();
     m_pick_rc = RECT(); // set again by paint_nowplaying() on the Selected Artist tab

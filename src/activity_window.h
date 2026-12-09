@@ -157,6 +157,9 @@ private:
     void set_scroll(long long offset);
 
     // Now-playing tab (activity_nowplaying.cpp)
+    bool splitter_mouse_down(POINT pt);
+    void splitter_mouse_move(POINT pt);
+    void splitter_mouse_up();
     void paint_nowplaying(HDC dc, const RECT& rc, int x, int right, int& y, int line_h, int gap, int pad, int dpi);
     bool poll_nowplaying();
     bool picker_mouse_down(POINT pt);            // click in the compact artist list of the Selected Artist tab
@@ -238,6 +241,12 @@ private:
     int m_hot_tab = -1;                     // tab under the pointer
     RECT m_search_clear = {};               // the (x) button of the search box; empty when not shown
     bool m_clear_hot = false;
+
+    // Splitter between the Now playing information and the embedded browser
+    RECT m_split_rc = {};                   // grab area between the two columns; empty without a browser
+    int m_split_x0 = 0, m_split_w = 0;      // left edge and total width of the two columns
+    int m_split_grab = 0;                   // cursor offset from the bar's middle while dragging
+    bool m_split_drag = false, m_split_hot = false;
 
     // Now-playing tab
     CWindow m_info;                         // Rich Edit showing the playing artist
