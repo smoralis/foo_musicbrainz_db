@@ -11,3 +11,4 @@ foo_musicbrainz_db.vcxproj.user
 packages.config
 vcpkg.json
 /Win32
+/Debug
